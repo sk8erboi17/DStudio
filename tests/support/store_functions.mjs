@@ -14,7 +14,7 @@ export function storeHarnessScript({lan = false} = {}) {
     const PERSIST_CHATS_DEBOUNCE_MS=750,PERSIST_SETTINGS_DEBOUNCE_MS=250,AUTO_TITLE_MAX_CHARS=60;
     const H={'X-Requested-With':'ds4web'}, uniqueId=()=>crypto.randomUUID(), UTF8_ENCODER=new TextEncoder();
     const pageIsLanServed=()=>${lan},isLanClientMode=()=>${lan},isLanHostMode=()=>false;
-    const currentLanClientHost=()=>'',adaptBaseUrl=value=>value;
+    const currentLanClientHost=()=>window.mirrorHost||'',adaptBaseUrl=value=>value;
     window.storageNotices=[];const toast=(message,kind)=>window.storageNotices.push({message,kind});
     ${functions}
     const Engine={getStore,putStore,wipe,lanClientChatsPut:async()=>({ok:true}),lanClientChatsGet:async()=>({ok:true,rev:0,clients:[]})};

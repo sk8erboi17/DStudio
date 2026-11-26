@@ -388,6 +388,16 @@ static int rpc_send_request(int id, const char *body, char *err, size_t err_len)
     return 0;
 }
 
+void dstudio_remote_report_turn_error(const char *error) {
+    dstudio_remote_buf event = {0};
+    dstudio_remote_buf_puts(&event, "\x1e{\"type\":\"status\",\"state\":\"error\",\"error\":");
+    dstudio_remote_json_string(&event, error ? error : "remote model request failed");
+    dstudio_remote_buf_puts(&event, "}\n");
+    write_all_fd(STDOUT_FILENO, event.ptr ? event.ptr : "", event.len);
+    dstudio_remote_buf_free(&event);
+    fprintf(stderr, "+DSTUDIO_TURN_ERROR\n"); fflush(stderr);
+}
+
 
 /* ---- Live preview of structured tool calls --------------------------------
  * While the model writes a structured call, the host relays its argument
@@ -626,6 +636,43 @@ static void preview_free(preview_state *ps) {
     }
 }
 
+/* Retry only pre-response LAN connection/upload failures, with the identical
+ * immutable request. A model has no tool effects: tools are dispatched by its
+ * owner only after a validated response. Never replay received text/previews or
+ * an executable candidate. The host fences/reaps the old request before the
+ * next ID is admitted. Three bounded delays, no inference/read deadline. */
+static int remote_lan_setup_error(const char *message) {
+    const char *prefixes[] = {"failed to send LAN model request", "could not connect to LAN model host",
+                              "could not resolve LAN model host"};
+    for (size_t i = 0; message && i < sizeof prefixes / sizeof *prefixes; i++) {
+        size_t n = strlen(prefixes[i]);
+        if (!strncmp(message, prefixes[i], n) && (!message[n] || message[n] == ' ')) return 1;
+    }
+    return 0;
+}
+
+static int remote_retry_wait(int attempt, dstudio_remote_buf *line,
+                              dstudio_remote_cancel_cb cancelled, void *ud) {
+    int remaining = 250 << (attempt - 1), frames = 0;
+    while (remaining > 0) {
+        if (cancelled && cancelled(ud)) return 2;
+        int slice = remaining < 50 ? remaining : 50;
+        struct pollfd input = {.fd = STDIN_FILENO, .events = POLLIN};
+        int ready = poll(&input, 1, slice);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready < 0 || (input.revents & (POLLHUP | POLLERR | POLLNVAL))) return 1;
+        remaining -= slice;
+        if (!ready) continue;
+        int status = read_line_fd(STDIN_FILENO, line, cancelled, ud);
+        if (status == -2) return 2;
+        if (status <= 0 || ++frames > 32) return 1;
+        if (strstr(line->ptr, "\"type\":\"control\"") && strstr(line->ptr, "\"name\":\"interrupt\"")) return 2;
+        /* Only superseded model frames can be discarded on this private pipe. */
+        if (!strstr(line->ptr, "\"type\":\"model_")) return 1;
+    }
+    return cancelled && cancelled(ud) ? 2 : 0;
+}
+
 static int remote_chat_stream(const char *base_url,
                                const char *model,
                                const char *messages_json,
@@ -704,8 +751,6 @@ static int remote_chat_stream(const char *base_url,
         dstudio_remote_buf_free(&body);
         return 1;
     }
-    dstudio_remote_buf_free(&body);
-
     /* A signal may arrive between checking its latch and blocking in read.
      * A short poll on nonblocking stdin closes that lost-wakeup window, even
      * with SA_RESTART. Restore the original flags on every terminal path. */
@@ -713,12 +758,13 @@ static int remote_chat_stream(const char *base_url,
     if (old_flags < 0 || (!(old_flags & O_NONBLOCK) &&
                          fcntl(STDIN_FILENO, F_SETFL, old_flags | O_NONBLOCK) < 0)) {
         remote_err(err, err_len, "could not prepare interruptible model input");
+        dstudio_remote_buf_free(&body);
         return 1;
     }
     dstudio_remote_buf line = {0};
     char *candidate_calls = NULL;
     preview_state live = { .emit = tool_calls_json ? preview : NULL, .ud = preview_ud };
-    int read_status, result = 1;
+    int read_status, result = 1, retries = 0, received = 0;
     while ((read_status = read_line_fd(STDIN_FILENO, &line, cancelled, ud)) > 0) {
         if (cancelled && cancelled(ud)) { result = 2; goto finished; }
         const char *p = line.ptr ? line.ptr : "";
@@ -738,6 +784,7 @@ static int remote_chat_stream(const char *base_url,
 
         char *type = json_string_value(p, "type");
         if (type && !strcmp(type, "model_delta")) {
+            received = 1;
             char *kind = json_string_value(p, "kind");
             char *text = json_string_value(p, "text");
             int valid = !candidate_calls && kind && text &&
@@ -751,6 +798,7 @@ static int remote_chat_stream(const char *base_url,
                 goto failed;
             }
         } else if (type && !strcmp(type, "model_tool_delta")) {
+            received = 1;
             /* Preview only; older runtimes ignore this frame entirely. */
             int index = -1;
             if (live.emit && !candidate_calls && json_int_value(p, "index", &index)) {
@@ -785,9 +833,23 @@ static int remote_chat_stream(const char *base_url,
             goto finished;
         } else if (type && !strcmp(type, "model_error")) {
             char *msg = json_string_value(p, "error");
+            int retry = !cloud && !received && !candidate_calls && retries < 3 && remote_lan_setup_error(msg);
             remote_err(err, err_len, "%s", msg && msg[0] ? msg : "remote model request failed");
             free(msg);
             free(type);
+            if (retry) {
+                retries++;
+                char notice[256];
+                int n = snprintf(notice, sizeof notice,
+                    "\x1e{\"type\":\"runtime_notice\",\"text\":\"LAN connection interrupted. Retrying the same model request (%d/3).\"}\n", retries);
+                if (write_all_fd(STDOUT_FILENO, notice, (size_t)n)) goto failed;
+                int wait = remote_retry_wait(retries, &line, cancelled, ud);
+                if (wait == 2) { result = 2; goto finished; }
+                if (wait) goto failed;
+                id = next_id; next_id = next_id == INT_MAX ? 1 : next_id + 1;
+                if (rpc_send_request(id, body.ptr, err, err_len)) goto failed;
+                continue;
+            }
             goto failed;
         }
         free(type);
@@ -799,6 +861,7 @@ static int remote_chat_stream(const char *base_url,
 failed:
     result = 1;
 finished:
+    dstudio_remote_buf_free(&body);
     free(candidate_calls);
     preview_free(&live);
     dstudio_remote_buf_free(&line);
@@ -811,6 +874,7 @@ finished:
         remote_err(err, err_len, "could not restore model input flags");
         return 1;
     }
+    if (result == 0 && err && err_len) err[0] = 0;
     return result;
 }
 

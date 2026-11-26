@@ -669,7 +669,7 @@ int ds4ui_forced_port = 0;
 static int send_all(int fd, const char *p, size_t n) {
     while (n > 0) {
         ssize_t w = send(fd, p, n, 0);
-        if (w < 0) { if (errno == EINTR) continue; return -1; }
+        if (w <= 0) { if (w < 0 && errno == EINTR) continue; return -1; }
         p += w; n -= (size_t)w;
     }
     return 0;
@@ -2101,10 +2101,15 @@ static int model_rpc_http_stream(model_rpc_job *job, char *err, size_t errsz) {
         json_dyn_printf(&req, "Authorization: Bearer %s\r\n", job->api_key);
     ok = ok && json_dyn_puts(&req, "Connection: close\r\n\r\n") &&
          json_dyn_putn(&req, job->body ? job->body : "{}", body_len);
-    if (!ok || send_all(fd, req.ptr ? req.ptr : "", req.len) != 0) {
-        free(req.ptr);
-        close(fd);
-        snprintf(err, errsz, "failed to send LAN model request");
+    if (!ok) {
+        free(req.ptr); close(fd);
+        snprintf(err, errsz, "could not prepare LAN model request headers/body");
+        return 0;
+    }
+    if (send_all(fd, req.ptr, req.len) != 0) {
+        int failure = errno;
+        free(req.ptr); close(fd);
+        snprintf(err, errsz, "failed to send LAN model request (errno=%d: %s)", failure, strerror(failure));
         return 0;
     }
     free(req.ptr);
@@ -10236,40 +10241,7 @@ static void lan_clients_make_room(const lan_client_snapshot *keep, size_t len) {
     }
 }
 
-static void api_lan_client_chats_set(int fd, char *body, size_t len) {
-    char id[128] = "", name[160] = "";
-    json_get_string(body, "clientId", id, sizeof id);
-    json_get_string(body, "clientName", name, sizeof name);
-    size_t end = len;
-    while (end > 0 && isspace((unsigned char)body[end - 1])) end--;
-    if (!lan_client_id_ok(id) || len < 2 || body[0] != '{' || end == 0 || body[end - 1] != '}') {
-        free(body);
-        send_json_cors(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"invalid client snapshot\"}");
-        return;
-    }
-    lan_client_snapshot *c = lan_client_find(id);
-    lan_clients_make_room(c, len);
-    if (!c) {
-        c = calloc(1, sizeof *c);
-        if (!c) {
-            free(body);
-            send_json_cors(fd, "500 Internal Server Error", "{\"ok\":false}");
-            return;
-        }
-        snprintf(c->id, sizeof c->id, "%s", id);
-        c->next = g_lan_clients;
-        g_lan_clients = c;
-    }
-    snprintf(c->name, sizeof c->name, "%s", name[0] ? name : id);
-    free(c->json);
-    c->json = body;
-    c->json_len = len;
-    c->updated_ms = (long)(time(NULL) * 1000L);
-    c->touched_rev = ++g_lan_clients_rev;
-    char out[80];
-    snprintf(out, sizeof out, "{\"ok\":true,\"rev\":%ld}", g_lan_clients_rev);
-    send_json_cors(fd, "200 OK", out);
-}
+#include "dstudio_lan_mirror.c"
 
 static void api_lan_client_chats_get(int fd) {
     json_dyn_buf b = {0};
@@ -11998,16 +11970,7 @@ static void handle_connection(int fd) {
         if (!header_has(req, header_len, "x-requested-with: ds4web")) {
             send_json_cors(fd, "403 Forbidden", "{\"ok\":false,\"error\":\"unauthorized\"}"); close(fd); return;
         }
-        char *buf = NULL;
-        size_t off = 0;
-        if (!read_request_body_alloc(fd, req, got, header_len, clen, 16L * 1024 * 1024,
-                                     "LAN client snapshot too large\n", &buf, &off))
-        {
-            close(fd);
-            return;
-        }
-        api_lan_client_chats_set(fd, buf, off);
-        close(fd);
+        if (!lan_mirror_begin(fd, req + header_len, got - header_len, clen)) close(fd);
         return;
     }
 
@@ -12475,6 +12438,7 @@ int main(int argc, char **argv)
 
     while (!g_stop) {
         chat_store_tick();
+        lan_mirror_tick();
         reap_child();
         resident_tick();
         kvs_tick();
@@ -12500,7 +12464,7 @@ int main(int argc, char **argv)
         /* Reaping a canceled helper must not delay the next admitted request.
          * Windows anonymous pipes have no writable poll event in this host;
          * their nonblocking writes are retried with a bounded active cadence. */
-        int poll_ms = g_store_write || (g_model_rpc && g_model_rpc->stopping) || kvs_fast_tick() ? 10 : 200;
+        int poll_ms = g_store_write || g_lan_mirror_uploads || (g_model_rpc && g_model_rpc->stopping) || kvs_fast_tick() ? 10 : 200;
 #ifdef _WIN32
         if (g_model_rpc) poll_ms = 10;
 #endif
@@ -12530,6 +12494,7 @@ int main(int argc, char **argv)
     }
     sse_close_all();
     chat_store_shutdown();
+    lan_mirror_shutdown();
     kvs_shutdown();
     model_rpc_shutdown();
     launch_preparation_shutdown();

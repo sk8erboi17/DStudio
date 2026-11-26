@@ -12,6 +12,9 @@
 #                   Linux: installs the launcher + icon in ~/.local/share
 #   make clean      removes the binary and the generated artifacts
 #
+# Keep the documented bare `make` entry point stable when helper targets move.
+.DEFAULT_GOAL := all
+
 # Architecture: dstudio.c is the HTTP server (compiled with -DDS4_WITH_WEBVIEW, its
 # main becomes ds4_serve_main); app.cc is the entry point that forks the server
 # and opens the native webview window (WKWebView on macOS, WebKitGTK on Linux,
@@ -98,6 +101,8 @@ endif
 
 # One `make` gives the right artifact per platform, both branded with the same
 # logo: the double-clickable bundle on macOS, the windowed binary on Linux.
+# The explicit .DEFAULT_GOAL above keeps bare make on `all`, even when a
+# generated dependency rule appears before it.
 # Local OCR for PDF pages without a text layer (macOS Vision; see
 # src/ocr/dstudio_ocr.m). Other platforms build without it and report OCR as
 # unavailable.
@@ -1915,3 +1920,37 @@ clean:
 	rm -f $(BIN) $(GEN) $(LOADING_GEN) $(ANNOTATOR_GEN) $(LOGO_HDR) $(ICNS) $(DESKTOP) build/dstudio.o build/app.o build/dstudio-ocr
 	rm -rf $(TEST_BUILD)
 	@rm -rf ds4.iconset .icontmp.icns .icontmp.rsrc
+
+# LAN mirror upload isolation and pre-response recovery. Model replies are
+# simulated; native sockets, browser persistence and rendering are exercised.
+.PHONY: test-lan-recovery test-lan-recovery-native
+$(TEST_BUILD)/lan-mirror-unit: tests/unit/lan_mirror_unit.c $(SRC) $(SUBSRC) $(GEN) $(LOADING_GEN) $(ANNOTATOR_GEN)
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $< -o $@
+
+test-lan-recovery: $(TEST_SERVER) $(TEST_BUILD)/lan-mirror-unit $(TEST_BUILD)/model-rpc-stream-probe
+	@$(TEST_BUILD)/lan-mirror-unit
+	@node tests/unit/lan_mirror_publisher_test.mjs
+	@node tests/integration/lan_mirror_upload_test.mjs $(TEST_SERVER)
+	@node tests/integration/remote_lan_recovery_test.mjs $(TEST_BUILD)/model-rpc-stream-probe
+	@DSTUDIO_TEST_BROWSER=webkit node tests/browser/ui_lan_mirror_recovery_test.mjs
+	@DSTUDIO_TEST_BROWSER=chromium node tests/browser/ui_lan_mirror_recovery_test.mjs
+	@DSTUDIO_TEST_BROWSER=webkit node tests/browser/ui_lan_mirror_presentation_test.mjs
+	@DSTUDIO_TEST_BROWSER=chromium node tests/browser/ui_lan_mirror_presentation_test.mjs
+
+# Explicit isolated build directories, never an implicit rebuild/restart of a
+# user's engine. See docs/LAN_RECOVERY.md for the source-only native build gate.
+test-lan-recovery-native:
+	@test -n "$(LAN_RECOVERY_MAIN)" -a -n "$(LAN_RECOVERY_LAGUNA)" || (echo 'Set LAN_RECOVERY_MAIN and LAN_RECOVERY_LAGUNA to isolated native-build directories' && exit 1)
+	@node tests/integration/remote_runtime_lan_recovery_test.mjs "$(LAN_RECOVERY_MAIN)" "$(LAN_RECOVERY_LAGUNA)"
+
+check-fast: test-lan-recovery
+
+.PHONY: test-default-app-build
+test-default-app-build:
+	@node tests/integration/default_app_build_test.mjs
+
+.PHONY: test-lan-cache-reconnect
+test-lan-cache-reconnect:
+	@test -n "$(LAN_RECOVERY_MAIN)" -a -n "$(LAN_RECOVERY_LAGUNA)" || (echo 'Set LAN_RECOVERY_MAIN and LAN_RECOVERY_LAGUNA to isolated CPU native-build directories' && exit 1)
+	@node tests/integration/lan_cache_reconnect_test.mjs "$(LAN_RECOVERY_MAIN)" "$(LAN_RECOVERY_LAGUNA)"

@@ -140,7 +140,7 @@ pins = produced_json([app, '--engine-pins'])
 assert pins['schema'] == 'dstudio.engine-pins.v1'
 engines = {entry['id']: entry for entry in pins['engines']}
 assert len(engines) == len(pins['engines'])
-assert set(engines) == {'main', 'laguna', 'llama'}
+assert set(engines) == {'main', 'laguna', 'llama', 'mlx'}
 assert engines['llama']['directory'] == 'llama.cpp'
 assert re.fullmatch(r'[0-9a-f]{40}', engines['llama']['commit'])
 assert engines['llama']['commit'] in engines['llama']['archiveURL']
@@ -152,8 +152,10 @@ assert {p.name for p in source_root.iterdir() if p.is_dir()} == {
     'ds4', 'ds4-laguna-s21', 'llama.cpp'
 }, 'the materialized app must include only active engine snapshots'
 source_manifest = json.loads((source_root / 'manifest.json').read_text())
-assert set(source_manifest['engines']) == set(engines)
-for engine, pin in engines.items():
+source_engines = set(engines) - {'mlx'}  # MLX's wheels have their own signed-bundle payload.
+assert set(source_manifest['engines']) == source_engines
+for engine in source_engines:
+    pin = engines[engine]
     bundled = source_manifest['engines'][engine]
     assert bundled['commit'] == pin['commit']
     assert 'src/engines/' + bundled['directory'] == pin['sourceDirectory']
@@ -175,6 +177,9 @@ install_mlx = mlx_util.module_from_spec(mlx_spec); mlx_spec.loader.exec_module(i
 mlx_packages = Path(app).parents[1] / 'Resources' / 'MlxPackages'
 mlx_manifest, _ = install_mlx.load_manifest(mlx_packages)
 install_mlx.verify_wheels(mlx_packages, mlx_manifest)
+assert engines['mlx']['wheels'] is True and engines['mlx']['directory'] == 'mlx'
+assert engines['mlx']['commit'] in mlx_manifest['repositories']['mlx-lm']
+assert engines['mlx']['runtimeCommit'] in mlx_manifest['repositories']['mlx']
 assert not Path(root, 'support/src/engines/mlx').exists(), 'MLX wheels are not copied at every launch'
 for mlx_patch in install_mlx.PATCHES:
     assert Path(root, 'support', mlx_patch).is_file(), mlx_patch

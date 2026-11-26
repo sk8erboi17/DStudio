@@ -1200,10 +1200,12 @@ static int ds4ui_remote_run_turn(agent_worker *w,
                 ds4ui_remote_flush(w);
                 continue;
             }
-            agent_publishf(w, "\nRemote model failed after automatic recovery: %s\n", err[0] ? err : "request failed");
+            agent_publishf(w, "\nRemote model request failed: %s\n", err[0] ? err : "request failed");
             free(assistant_raw);
             agent_dsml_parser_free(&dsml);
             agent_set_error(w, err[0] ? err : "remote model request failed");
+            ds4ui_remote_flush(w);
+            dstudio_remote_report_turn_error(err);
             agent_set_status(w, AGENT_WORKER_IDLE);
             ds4ui_remote_flush(w);
             return 0;

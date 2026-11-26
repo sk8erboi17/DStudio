@@ -1,5 +1,13 @@
 # Agent/Cowork: reproducible native patches
 
+Version 107 adds terminal error receipts on the first-party remote DSML path.
+Shared Agent/Cowork/Design transport code retries pre-response LAN setup failures
+with the identical request and fresh IDs; completed tool effects remain intact.
+`remote-lan-recovery.patch` records the exact first-party fragment delta from
+106, already included in the fragment. Never apply it twice. Historical
+migration reverses it before older deltas and reapplies it last. See
+[LAN recovery](../../docs/LAN_RECOVERY.md) for bounds and behavioral checks.
+
 The manifest contains two unified patch variants, one per bundled engine:
 [main-qwen.patch](main-qwen.patch) and [laguna.patch](laguna.patch). The
 variants for earlier main revisions (`main-v41`, `main-current`,

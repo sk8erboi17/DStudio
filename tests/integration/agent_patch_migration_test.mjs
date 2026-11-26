@@ -53,6 +53,9 @@ try {
   // adaptation, saved remote sessions the one before, then the structured
   // tool-call preview, then image delivery. Restore each exact predecessor
   // before the older recorded deltas; never change the v86 oracle.
+  const lanFix = path.join(assets, 'remote-lan-recovery.patch');
+  command('git', ['apply', '-R', '--check', lanFix], fragmentWork);
+  command('git', ['apply', '-R', lanFix], fragmentWork);
   const receiptsFix = path.join(assets, 'remote-dsml-tool-receipts.patch');
   command('git', ['apply', '-R', '--check', receiptsFix], fragmentWork);
   command('git', ['apply', '-R', receiptsFix], fragmentWork);
@@ -85,7 +88,30 @@ try {
   command('git', ['apply', sessionFix], fragmentWork);
   command('git', ['apply', '--check', receiptsFix], fragmentWork);
   command('git', ['apply', receiptsFix], fragmentWork);
+  command('git', ['apply', '--check', lanFix], fragmentWork);
+  command('git', ['apply', lanFix], fragmentWork);
   assert.deepEqual(fs.readFileSync(fragmentFile), fs.readFileSync(path.join(assets, bases.migration.sharedInclude)));
+  assert.equal(hash(fs.readFileSync(lanFix)), bases.remoteLanRecovery.sha256);
+  const lanWork = path.join(run, 'lan-recovery-adaptation'); fs.mkdirSync(lanWork);
+  command('git', ['init', '-q', lanWork]);
+  const lanFragment = path.join(lanWork, bases.migration.sharedInclude);
+  fs.copyFileSync(fragmentFile, lanFragment);
+  fs.writeFileSync(path.join(lanWork, 'unrelated.txt'), 'Retain unrelated work.');
+  command('git', ['apply', '-R', lanFix], lanWork);
+  const previousLanFragment = fs.readFileSync(lanFragment);
+  assert.equal(hash(previousLanFragment), bases.remoteLanRecovery.previousFragmentSHA256);
+  command('git', ['apply', lanFix], lanWork);
+  assert.equal(hash(fs.readFileSync(lanFragment)), bases.remoteLanRecovery.fragmentSHA256);
+  command('git', ['apply', '--check', lanFix], lanWork, false);
+  command('git', ['apply', '-R', lanFix], lanWork);
+  for (const data of [previousLanFragment.toString().replace('Remote model failed after automatic recovery:', 'Remote model request failed:'),
+    previousLanFragment.toString().replace('Remote model failed after automatic recovery:', 'Unrelated local diagnostic:')]) {
+    fs.writeFileSync(lanFragment, data);
+    command('git', ['apply', '--check', lanFix], lanWork, false);
+    assert.equal(fs.readFileSync(lanFragment, 'utf8'), data, 'drift and partial application remain untouched');
+  }
+  assert.equal(fs.readFileSync(path.join(lanWork, 'unrelated.txt'), 'utf8'), 'Retain unrelated work.');
+  receipt.lanRecoveryAdaptation = {reverseAndForwardExact: true, repeatedPartialAndDriftRejected: true, unrelatedPreserved: true};
   const visionWork = path.join(run, 'image-adaptation'); fs.mkdirSync(visionWork);
   command('git', ['init', '-q', visionWork]);
   const visionBases = {
@@ -94,6 +120,8 @@ try {
   };
   for (const name of Object.keys(visionBases)) fs.copyFileSync(path.join(assets, name), path.join(visionWork, name));
   fs.writeFileSync(path.join(visionWork, 'unrelated.txt'), 'Preserve unrelated checkout data.');
+  command('git', ['apply', '-R', '--check', lanFix], visionWork);
+  command('git', ['apply', '-R', lanFix], visionWork);
   command('git', ['apply', '-R', '--check', receiptsFix], visionWork);
   command('git', ['apply', '-R', receiptsFix], visionWork);
   command('git', ['apply', '-R', '--check', sessionFix], visionWork);
@@ -114,6 +142,7 @@ try {
   command('git', ['apply', '--check', sessionFix], visionWork, false);
   command('git', ['apply', '--check', receiptsFix], visionWork);
   command('git', ['apply', receiptsFix], visionWork);
+  command('git', ['apply', lanFix], visionWork);
   command('git', ['apply', '--check', receiptsFix], visionWork, false);
   for (const name of Object.keys(visionBases)) assert.deepEqual(fs.readFileSync(path.join(visionWork, name)), fs.readFileSync(path.join(assets, name)));
   receipt.toolPreviewAdaptation = { patchSHA256: hash(fs.readFileSync(previewFix)), reverseApplyForwardApplyExactBytes: true, duplicateApplyRejected: true };

@@ -40,6 +40,9 @@ void dstudio_remote_messages_append(dstudio_remote_buf *b,
                                     const char *role,
                                     const char *content);
 char *dstudio_remote_messages_snapshot(const dstudio_remote_buf *b);
+/* Terminal owner decision, not a transport attempt: emits the native error
+ * receipt before WAITING so host/UI cannot turn an interrupted run into success. */
+void dstudio_remote_report_turn_error(const char *error);
 
 int dstudio_remote_chat_stream(const char *base_url,
                                const char *model,

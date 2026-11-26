@@ -140,6 +140,7 @@ directly to the corresponding guide and section.
 
 ### Downloads, native regression gates, documents and LAN
 
+- [LAN upload isolation and retained-work recovery](../docs/LAN_RECOVERY.md): `make test-lan-recovery` and explicit isolated native-runtime checks; simulated model replies, actual sockets, files and WebKit/Chromium persistence.
 - <a id="local-regression-suite"></a>[Local regression suite](docs/regression.md#local-regression-suite)
 - <a id="deepseek-v41-http-download-and-resume"></a>[DeepSeek V4.1 HTTP download and resume](docs/regression.md#deepseek-v41-http-download-and-resume)
 - <a id="automatic-matching-vision-downloads-host-fixtures"></a>[Automatic matching vision downloads (host fixtures)](docs/regression.md#automatic-matching-vision-downloads-host-fixtures)

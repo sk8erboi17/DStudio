@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "currentManifestVersion": 106,
+  "currentManifestVersion": 107,
   "repository": "https://github.com/antirez/ds4",
   "sourceFile": "ds4_agent.c",
   "application": "Choose a complete exact-context variant, apply once to a private source copy, then compile with build.mk. Do not edit the upstream Agent file.",
@@ -90,5 +90,12 @@
     "file": "compaction_text.h",
     "sha256": "f1595874318f58c59fea122bdc71d9176724947288b217d5a12ec928e86634ed",
     "scope": "Native text-only framing for Laguna and older Qwen MoE; no inference or KV implementation."
+  },
+  "remoteLanRecovery": {
+    "patch": "remote-lan-recovery.patch",
+    "sha256": "cbfae9ecef5cbcd88c89eb8cb3a09f5333d09413d48898b709a83352be1bf965",
+    "previousFragmentSHA256": "631664421ab41759c640099d81f8b6626da587939298993b6dddde5c14c2a6d8",
+    "fragmentSHA256": "5b8c9902dad8d04b587649646b73d6572cf4b838432a8215f2733b8b4448fcd7",
+    "scope": "First-party terminal DSML error receipts; shared transport retries are in extension/remote/dstudio_remote_llm.c. Already included in the fragment, never apply twice."
   }
 }

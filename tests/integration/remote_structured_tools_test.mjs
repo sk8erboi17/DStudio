@@ -169,7 +169,10 @@ for (const binary of binaries) for (const test of cases.filter(t => !selected ||
             assert.equal(results.length, 3, 'Every failed call returns a result to the model');
             assert.deepEqual(results.map(r => r.tool_call_id), ['missing-read', 'failing-command', 'absent-edit']);
             row.failedResults = results.map(r => r.content);
-            assert.match(results[0].content, /^Tool error: read failed: No such file or directory/, 'The missing file is reported as an error');
+            // Main and pinned Laguna retain different native read diagnostics.
+            // Both must report the same ENOENT failure, rather than model prose.
+            assert.match(results[0].content, /^Tool error: (?:read failed|open missing\.txt): No such file or directory/, 'The missing file is reported as an error');
+            assert.equal(fs.existsSync(path.join(work, 'missing.txt')), false);
             assert.match(results[1].content, /^exit_status=3$/m, 'The non-zero exit status reaches the model');
             assert.match(results[1].content, /partial output\nto stderr/, 'The command output reaches the model');
             assert.match(results[2].content, /^Tool error: old text anchor not found/, 'The absent edit text is reported as an error');

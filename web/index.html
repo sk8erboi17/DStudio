@@ -16063,6 +16063,18 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
         copy.remoteRev = undefined;
         copy.mode = mode;
         copy.title = `${clientName} · ${rawTitle}`;
+        // Presentation only: the client still owns execution and persistence.
+        // Never bind a mirrored working flag to the host's engine/session.
+        const view = source.clientView;
+        copy.clientView = view && typeof view === 'object' ? {
+          working: view.working === true,
+          elapsedMs: Math.max(0, Number(view.elapsedMs) || 0),
+          modelLabel: String(view.modelLabel || '').slice(0, 256),
+          workdir: String(view.workdir || '').slice(0, 4096),
+          workingLabel: String(view.workingLabel || '').slice(0, 256),
+          skillChip: String(view.skillChip || '').slice(0, 256),
+        } : null;
+        copy.clientViewAt = performance.now();
         copy.updatedAt = copy.updatedAt || client.updatedAt || Date.now();
         copy.createdAt = copy.createdAt || copy.updatedAt;
         return copy;
@@ -16072,7 +16084,7 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
         if (!data || !Array.isArray(data.clients)) return false;
         const before = JSON.stringify(state.chats
           .filter((c) => c.lanMirror)
-          .map((c) => [c.id, c.updatedAt, c.title, c.messages?.length || 0, c.transcript?.length || 0]));
+          .map((c) => [c.id, c.updatedAt, c.title, c.messages?.length || 0, c.transcript?.length || 0, c.clientView]));
         const mirrors = [];
         for (const client of data.clients) {
           if (client?.v !== SCHEMA_VERSION) continue;
@@ -16104,20 +16116,31 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
         if (activeChanged) persistActive();
         const after = JSON.stringify(state.chats
           .filter((c) => c.lanMirror)
-          .map((c) => [c.id, c.updatedAt, c.title, c.messages?.length || 0, c.transcript?.length || 0]));
+          .map((c) => [c.id, c.updatedAt, c.title, c.messages?.length || 0, c.transcript?.length || 0, c.clientView]));
         return before !== after || activeChanged;
       }
 
       function lanClientSnapshot() {
         const settings = state.settings;
-        const clientName = settings.lanClientName || settings.lanClientId || 'LAN client';
+        const presentation = typeof AgentView !== 'undefined' ? AgentView.lanPresentation() : null;
         return {
           v: SCHEMA_VERSION,
           clientId: settings.lanClientId,
-          clientName,
+          clientName: settings.lanClientName || settings.lanClientId || 'LAN client',
           updatedAt: Date.now(),
+          // Serialize immediately in lanClientChatsPut, before yielding. Shallow
+          // metadata copies avoid parsing/stringifying every transcript twice.
           chats: localChats().filter(hasContent).map((c) => {
-            const copy = JSON.parse(JSON.stringify(c));
+            const copy = { ...c };
+            const live = presentation?.convId === c.id;
+            copy.clientView = presentation ? {
+              working: live && presentation.working,
+              elapsedMs: live ? presentation.elapsedMs : 0,
+              modelLabel: presentation.modelLabel,
+              workdir: (chatMode(c) === presentation.mode && presentation.workdir) || c.workdir || settings.workdirs?.[chatMode(c)] || '',
+              workingLabel: live ? presentation.workingLabel : '',
+              skillChip: chatMode(c) === presentation.mode ? presentation.skillChip : '',
+            } : null;
             delete copy.remote;
             delete copy.remoteUrl;
             delete copy.remoteRev;
@@ -16127,14 +16150,53 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
         };
       }
 
-      const publishLanClientMirrorDebounced = debounce(() => {
-        if (!isLanClientMode()) return;
-        const host = currentLanClientHost();
-        if (!host || !state.settings.lanClientId) return;
-        Engine.lanClientChatsPut(host, lanClientSnapshot()).catch(() => {});
-      }, 1200);
+      // One in-flight derived view and one pending notification, never a queue
+      // of transcript copies. Prepare the newest snapshot only when the previous
+      // upload settles. Saves remain owned by the local persistence path.
+      let lanMirrorFlight = null, lanMirrorPending = false, lanMirrorPublished = '', lanMirrorPublishedAt = 0;
+      function lanMirrorIdentity() {
+        return isLanClientMode() && state.settings.lanClientId
+          ? JSON.stringify([currentLanClientHost(), state.settings.lanClientId,
+              state.settings.lanClientName, saveRequested, historyClearedAt,
+              typeof AgentView !== 'undefined' ? AgentView.lanPresentation(false) : null]) : '';
+      }
+      function flushLanClientMirror() {
+        const identity = lanMirrorIdentity(), host = currentLanClientHost();
+        if (lanMirrorFlight) {
+          lanMirrorPending = !!identity;
+          if (!identity || identity !== lanMirrorFlight.identity) {
+            // A save changes the desired revision, not the admitted upload's
+            // destination. Abort only a changed host/client, never normal progress.
+            if (!isLanClientMode() || host !== lanMirrorFlight.host ||
+                state.settings.lanClientId !== lanMirrorFlight.clientId) lanMirrorFlight.abort.abort();
+          }
+          return;
+        }
+        // The host's mirror is volatile. A bounded refresh repairs a host
+        // restart at the same address even when no local conversation changed.
+        if (!identity || !host || (identity === lanMirrorPublished && performance.now() - lanMirrorPublishedAt < 30000)) return;
+        const flight = { identity, host, clientId: state.settings.lanClientId, abort: new AbortController() };
+        lanMirrorFlight = flight; lanMirrorPending = false;
+        Promise.resolve().then(() => {
+          if (flight.abort.signal.aborted || lanMirrorIdentity() !== identity) return null;
+          return Engine.lanClientChatsPut(host, lanClientSnapshot(), flight.abort.signal);
+        }).then((result) => {
+          if (result?.ok && lanMirrorIdentity() === identity) {
+            lanMirrorPublished = identity; lanMirrorPublishedAt = performance.now();
+          }
+        }).catch(() => { /* best-effort view; the authoritative local save is independent */ })
+          .finally(() => {
+            if (lanMirrorFlight !== flight) return;
+            lanMirrorFlight = null;
+            if (lanMirrorPending) { lanMirrorPending = false; publishLanClientMirrorDebounced(); }
+          });
+      }
+      const publishLanClientMirrorDebounced = debounce(flushLanClientMirror, 1200);
 
       function publishLanClientMirror() {
+        // Revalidate destination even while a debounced upload is pending.
+        if (lanMirrorFlight && (!isLanClientMode() || currentLanClientHost() !== lanMirrorFlight.host ||
+            state.settings.lanClientId !== lanMirrorFlight.clientId)) lanMirrorFlight.abort.abort();
         publishLanClientMirrorDebounced();
       }
 
@@ -18522,41 +18584,6 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
         return el('div', { class: 'wd-empty', text: 'No LAN client activity yet.' });
       }
 
-      function cleanMirrorTranscriptText(value) {
-        return String(value || '')
-          .replace(new RegExp(String.fromCharCode(0x1b) + '\\[[0-9;]*m', 'g'), '')
-          .replace(/\u001e\{"type":"artifact","entry":"((?:[^"\\]|\\.)*)"[^\n]*\n?/g, (_, name) => `\nArtifact: ${name}\n`)
-          .replace(/\u001e\{"type":"proposal"[^\n]*\n?/g, '\nProposal updated.\n')
-          .replace(/\u001e\{"type":"[^"]+"[^\n]*\n?/g, '\n')
-          .replace(/<\/?think>/g, '')
-          .replace(/\n{3,}/g, '\n\n')
-          .trim();
-      }
-
-      function mirrorTranscriptMessages(chat) {
-        if (!chat?.lanMirror || (chat.mode || 'chat') === 'chat' || !chat.transcript) return chat?.messages || [];
-        const raw = String(chat.transcript || '');
-        const U_OPEN = '\u0001USER\u0002';
-        const U_CLOSE = '\u0001ENDUSER\u0002';
-        const out = [];
-        const push = (role, text) => {
-          const content = cleanMirrorTranscriptText(text);
-          if (content) out.push({ id: `mirror-${out.length}`, role, content, createdAt: chat.updatedAt || Date.now() });
-        };
-        let pos = 0;
-        for (;;) {
-          const open = raw.indexOf(U_OPEN, pos);
-          if (open < 0) { push('assistant', raw.slice(pos)); break; }
-          push('assistant', raw.slice(pos, open));
-          const start = open + U_OPEN.length;
-          const close = raw.indexOf(U_CLOSE, start);
-          if (close < 0) { push('user', raw.slice(start)); break; }
-          push('user', raw.slice(start, close));
-          pos = close + U_CLOSE.length;
-        }
-        return out.length ? out : (chat.messages || []);
-      }
-
       function shouldAutoFollow(chatId) {
         return !!chatId && followBottomChatId === chatId && follow.shouldFollow();
       }
@@ -18670,7 +18697,7 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
         if (title) title.textContent = chat?.title ?? (isLanHostMode() ? 'LAN clients' : 'DStudio');
         syncRoadmapHeader(chat);
 
-        let messages = mirrorTranscriptMessages(chat);
+        let messages = chat?.messages || [];
         if (!chat || messages.length === 0) {
           setComposerRaised(!isLanHostMode());
           inner.append(isLanHostMode() ? buildLanHostEmpty() : chat?.mode === 'roadmap' ? buildRoadmapHero() : buildChatHero());
@@ -27194,7 +27221,9 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         if (previousMode !== mode && (previousMode === 'roadmap' || mode === 'roadmap')) {
           clearPendingAttachments();
         }
-        const readOnly = isLanHostMode();
+        const readOnly = isLanHostMode() || !!Store.getActiveChat()?.lanMirror;
+        for (const control of [cbarGear, cbarThink]) if (control) control.disabled = readOnly;
+        for (const control of [cbarModel, cbarThinkWrap]) if (control) control.inert = readOnly;
         stopBtn.hidden = true;
         input.disabled = readOnly;
         sendBtn.hidden = false;
@@ -29120,6 +29149,13 @@ Choose however many stages, branches, and topics the subject actually warrants; 
       const DESIGN_AGENT_PH = 'Describe the screen, flow, audience and visual direction…';
       function setAgentBusy(b) {
         if (!agentMode) return;
+        if (isLanHostMode() || Store.getActiveChat()?.lanMirror) {
+          agentBusy = false;
+          input.disabled = true;
+          sendBtn.disabled = true;
+          stopBtn.hidden = true;
+          return;
+        }
         agentBusy = b;
         input.disabled = false;
         input.placeholder = questionMode
@@ -32449,17 +32485,24 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         return r.json();
       }
 
-      async function lanClientChatsPut(host, snapshot) {
+      async function lanClientChatsPut(host, snapshot, signal) {
         const base = String(host || '').replace(/\/+$/, '');
         if (!base) return null;
-        const r = await fetch(`${base}/api/lan-client/chats`, {
-          method: 'POST',
-          signal: AbortSignal.timeout(8000),
-          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'ds4web' },
-          body: JSON.stringify(snapshot),
-        });
-        if (!r.ok) throw new Error('lan mirror ' + r.status);
-        return r.json();
+        const timeout = new AbortController();
+        const abort = () => timeout.abort();
+        signal?.addEventListener('abort', abort, { once: true });
+        if (signal?.aborted) abort();
+        const timer = setTimeout(abort, 8000);
+        try {
+          const r = await fetch(`${base}/api/lan-client/chats`, {
+            method: 'POST',
+            signal: timeout.signal,
+            headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'ds4web' },
+            body: JSON.stringify(snapshot),
+          });
+          if (!r.ok) throw new Error('lan mirror ' + r.status);
+          return await r.json();
+        } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
       }
 
       // Local server-backed chat store (same machine/browser tabs). LAN clients
@@ -33199,7 +33242,29 @@ Choose however many stages, branches, and topics the subject actually warrants; 
       }
 
       function displayedWorking() {
+        const conv = convId && Store.getChat(convId);
+        if (conv?.lanMirror) return conv.clientView?.working === true;
         return !suppressBusyUntilIdle && working && !!convId && convId === liveConvId;
+      }
+
+      function displayedElapsed() {
+        const conv = convId && Store.getChat(convId);
+        if (conv?.lanMirror) return conv.clientView?.working
+          ? (conv.clientView.elapsedMs || 0) + Math.max(0, performance.now() - conv.clientViewAt) : 0;
+        return liveTurnStartedAt ? Math.max(0, performance.now() - liveTurnStartedAt) : 0;
+      }
+
+      // A bounded, volatile projection for LAN supervision, never a session
+      // receipt or a second execution owner. Elapsed time is excluded from the
+      // revision key so revalidation cannot invalidate its own snapshot.
+      function lanPresentation(includeElapsed = true) {
+        return {
+          convId: liveConvId, mode: viewMode, working: !suppressBusyUntilIdle && working,
+          elapsedMs: includeElapsed && liveTurnStartedAt ? Math.round(performance.now() - liveTurnStartedAt) : 0,
+          modelLabel: agentSessionModelLabel(),
+          workdir: Store.getState().ui.agentWorkdir || Store.getSettings().workdirs?.[viewMode] || '',
+          workingLabel: working ? agentWorkingLabel() : '', skillChip: skillChipText(),
+        };
       }
 
       function syncComposerBusy() {
@@ -33276,6 +33341,8 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         if (last) liveRoutedSkill = last;
       }
       function skillChipText() {
+        const conv = convId && Store.getChat(convId);
+        if (conv?.lanMirror) return conv.clientView?.skillChip || '';
         const picked = viewMode !== 'design' ? ((Store.getSettings().skillByMode || {})[viewMode] || '') : '';
         if (!picked) return '';
         if (picked === 'auto') return liveRoutedSkill ? `skill \u00b7 ${liveRoutedSkill}` : 'skill \u00b7 auto';
@@ -33307,6 +33374,8 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         }
       }
       function agentWorkingLabel() {
+        const conv = convId && Store.getChat(convId);
+        if (conv?.lanMirror && conv.clientView?.workingLabel) return conv.clientView.workingLabel;
         const st = engineStatus;
         const fresh = st && performance.now() - st.at < 8000;
         if (fresh && st.state === 'prefill' && st.prefillTotal > 0) {
@@ -33340,10 +33409,10 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         }
         elt.append(head);
         const sub = el('div', { class: 'agent-working__sub' });
-        if (liveTurnStartedAt) {
+        if (displayedElapsed()) {
           sub.append(el('span', {
             class: 'agent-elapsed--live',
-            text: `Time elapsed · ${formatElapsed(performance.now() - liveTurnStartedAt)}`,
+            text: `Time elapsed · ${formatElapsed(displayedElapsed())}`,
           }));
         }
         const chip = skillChipText();
@@ -33355,9 +33424,9 @@ Choose however many stages, branches, and topics the subject actually warrants; 
       function updateLiveElapsedBadges() {
         if (agentFollow.deferRender()) return;
         clearStaleWorkingFooter();
-        if (!liveTurnStartedAt) return;
-        const txt = `Time elapsed · ${formatElapsed(performance.now() - liveTurnStartedAt)}`;
-        const responseStatus = `working · ${formatElapsed(performance.now() - liveTurnStartedAt)}`;
+        if (!displayedElapsed()) return;
+        const txt = `Time elapsed · ${formatElapsed(displayedElapsed())}`;
+        const responseStatus = `working · ${formatElapsed(displayedElapsed())}`;
         view?.querySelectorAll('.agent-elapsed--live').forEach((node) => { node.textContent = txt; });
         view?.querySelectorAll('.agent-working__label').forEach((node) => { node.textContent = agentWorkingLabel(); });
         view?.querySelectorAll('.agent-response-status.is-live').forEach((node) => { node.textContent = responseStatus; });
@@ -33396,7 +33465,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
       // drop any lingering live footer explicitly.
       function clearStaleWorkingFooter() {
         if (agentFollow.deferRender()) return;
-        if (!working) view?.querySelectorAll('.agent-working').forEach((n) => n.remove());
+        if (!displayedWorking()) view?.querySelectorAll('.agent-working').forEach((n) => n.remove());
       }
 
       function finishLiveTurnTimer() {
@@ -33434,7 +33503,16 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           if (!activeView) return;
           const conv = Store.getActiveChat();
           if (!conv || (conv.mode || 'chat') !== viewMode) return;
-          if (conv.id === convId) return;
+          if (conv.id === convId) {
+            if (conv.lanMirror) {
+              text = conv.transcript || '';
+              if (displayedWorking()) startElapsedTicker(); else stopElapsedTicker();
+              render();
+              notifyIde();
+              syncComposerBusy();
+            }
+            return;
+          }
           openConversation(conv, { deferRestore: true });
           if (!conv.lanMirror && !timer) {
             const myEpoch = epoch;
@@ -33459,7 +33537,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         }
         convId = conv.id;
         // Switching conversation leaves the canvas takeover, if open.
-        if (viewMode === 'design' && DesignPreview.exitCanvas) {
+        if (viewMode === 'design' && !conv.lanMirror && DesignPreview.exitCanvas) {
           DesignPreview.exitCanvas();
           // The project files live in the workspace, but the selected artifact
           // belongs to one conversation. Rebind it before rendering so a
@@ -33481,6 +33559,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         notifyIde();
         if (conv.lanMirror) {
           working = false;
+          if (displayedWorking()) startElapsedTicker(); else stopElapsedTicker();
           syncComposerBusy();
           syncSpinner();
           return;
@@ -33658,6 +33737,8 @@ Choose however many stages, branches, and topics the subject actually warrants; 
       }
 
       function agentSessionModelLabel() {
+        const conv = convId && Store.getChat(convId);
+        if (conv?.lanMirror) return conv.clientView?.modelLabel || 'Client model';
         const settings = Store.getSettings();
         if (settings.chatBackend === 'deepseek' && (settings.deepseekApiKey || '').trim()) {
           return String(settings.deepseekModel || 'DeepSeek cloud').replace(/-/g, ' ');
@@ -33669,7 +33750,18 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         return Store.getState().ui.modelCurrent === 'pro' ? 'DeepSeek V4 Pro' : 'Local model';
       }
 
-      function buildAgentResponseHeader(live = false, elapsed = 0) {
+      function agentResponseFailed(raw) {
+        for (const match of String(raw || '').matchAll(/\u001e([^\n]*)/g)) {
+          if (match[1].length > 4096) continue;
+          try {
+            const event = JSON.parse(match[1]);
+            if (event.type === 'status' && event.state === 'error') return true;
+          } catch { /* incomplete native event */ }
+        }
+        return false;
+      }
+
+      function buildAgentResponseHeader(live = false, elapsed = 0, failed = false) {
         const mark = el('span', { class: 'agent-response-mark', 'aria-hidden': 'true' });
         mark.innerHTML = '<svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3" fill="currentColor"></circle><path d="M12 3.2A8.8 8.8 0 0 1 20.8 12M12 20.8A8.8 8.8 0 0 1 3.2 12" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"></path></svg>';
         return el('div', { class: 'agent-response-head' }, [
@@ -33677,7 +33769,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           el('span', { class: 'agent-response-name', text: viewMode === 'cowork' ? 'Cowork' : viewMode === 'design' ? 'Design' : 'Agent' }),
           el('span', {
             class: `agent-response-status${live ? ' is-live' : ''}`,
-            text: live ? 'working' : elapsed ? `done in ${formatElapsed(elapsed)}` : 'done',
+            text: live ? 'working' : failed ? 'failed' : elapsed ? `done in ${formatElapsed(elapsed)}` : 'done',
           }),
           el('span', { class: 'agent-response-model', text: agentSessionModelLabel() }),
         ]);
@@ -33918,13 +34010,14 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           // a 200px preview is not enough to judge a direction.
           const fw = el('div', { class: 'pd-frame-wrap', role: 'button', tabindex: '0',
             title: 'View full size' });
-          on(fw, 'click', () => DesignPreview.openFullscreen(d.entry));
+          const readOnly = Store.getChat(convId)?.lanMirror;
+          on(fw, 'click', () => { if (!readOnly) DesignPreview.openFullscreen(d.entry); });
           on(fw, 'keydown', (e) => {
-            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); DesignPreview.openFullscreen(d.entry); }
+            if (!readOnly && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); DesignPreview.openFullscreen(d.entry); }
           });
           fw.append(el('iframe', {
             class: 'pd-frame', sandbox: 'allow-scripts', loading: 'lazy', tabindex: '-1',
-            src: Engine.designPreviewUrl(d.entry, Date.now()),
+            src: readOnly ? 'about:blank' : Engine.designPreviewUrl(d.entry, Date.now()),
             title: d.name || d.entry,
           }));
           card.append(
@@ -33944,6 +34037,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           grid.append(card);
         });
         wrap.append(grid);
+        if (Store.getChat(convId)?.lanMirror) wrap.querySelectorAll('button').forEach((b) => { b.disabled = true; });
         return wrap;
       }
 
@@ -35411,7 +35505,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
       }
 
       function currentLiveTailStart() {
-        if (!working || convId !== liveConvId) return null;
+        if (!displayedWorking()) return null;
         const end = text.lastIndexOf(U_CLOSE);
         return end < 0 ? null : end + U_CLOSE.length;
       }
@@ -35422,8 +35516,8 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         const todoCards = [];
         appendAgentPart(draft, text.slice(liveTail.start), {
           todoCards,
-          deferFileOps: working,
-          streaming: working,
+          deferFileOps: displayedWorking(),
+          streaming: displayedWorking(),
         });
         for (let i = 0; i < todoCards.length - 1; i++) todoCards[i].remove();
         if (displayedWorking() && !draft.querySelector('.agent-answer-streaming')) draft.append(buildAgentWorking());
@@ -35461,7 +35555,8 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         if (titleEl && headerConv) titleEl.textContent = headerConv.title;
         const pathEl = qs('#pipe-head-path');
         if (pathEl && (viewMode === 'agent' || viewMode === 'cowork' || viewMode === 'design')) {
-          const path = Store.getState().ui.agentWorkdir || Store.getSettings().workdirs?.[viewMode] || 'Choose a workspace';
+          const path = headerConv?.lanMirror ? headerConv.clientView?.workdir || headerConv.workdir || 'Client workspace'
+            : Store.getState().ui.agentWorkdir || Store.getSettings().workdirs?.[viewMode] || 'Choose a workspace';
           setWorkdirPill(pathEl, path, viewMode);
         }
         // Late hydration of an unchanged brief must not rebuild it (and move
@@ -35562,7 +35657,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           } else {
             const elapsed = responseElapsed(timingConv, responseIdx);
             const visiblePart = String(part.text || '').trim();
-            if (visiblePart) inner.append(buildAgentResponseHeader(false, elapsed));
+            if (visiblePart) inner.append(buildAgentResponseHeader(false, elapsed, agentResponseFailed(part.text)));
             appendAgentPart(inner, part.text, { partIdx, lastRealUser, todoCards });
           }
         }
@@ -35635,7 +35730,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
             el('div', { class: 'name', text: ev.entry }),
           ]),
         ]);
-        on(card, 'click', () => DesignPreview.showOnCanvas(ev.entry));
+        on(card, 'click', () => { if (!Store.getChat(convId)?.lanMirror) DesignPreview.showOnCanvas(ev.entry); });
         return card;
       }
 
@@ -36100,6 +36195,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         // answeredHint = derived from the transcript (a later real user turn);
         // answeredForms covers the just-submitted window before the turn lands.
         const answered = !!answeredHint || answeredForms.has(seg.json);
+        const readOnly = !!Store.getChat(convId)?.lanMirror;
         const form = el('div', { class: `qform${answered ? ' qform--answered' : ''}` });
         // Header (mockup "Before I sketch"): ✦ + title + question count.
         const head = el('div', { class: 'qform-head' });
@@ -36185,6 +36281,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           // Footer (mockup): ghost "Skip — you decide" + primary submit.
           const skip = el('button', { class: 'btn-ghost', type: 'button', text: opts.skipLabel || 'Skip — you decide' });
           on(skip, 'click', () => {
+            if (readOnly) return;
             if (opts.beforeSubmit && opts.beforeSubmit() === false) return;
             const skipText = opts.skipText || 'You decide — proceed with your best judgment.';
             answeredForms.add(seg.json);
@@ -36192,6 +36289,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           });
           const btn = el('button', { class: 'btn btn--primary', type: 'button', text: opts.submitLabel || 'Generate designs' });
           on(btn, 'click', () => {
+            if (readOnly) return;
             if (opts.beforeSubmit && opts.beforeSubmit() === false) return;
             const lines = [];
             for (const q of spec.questions) {
@@ -36206,6 +36304,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           });
           form.append(el('div', { class: 'qform-foot' }, [skip, el('span', { class: 'qspacer' }), btn]));
         }
+        if (readOnly) form.querySelectorAll('button, input, select, textarea').forEach((c) => { c.disabled = true; });
         return form;
       }
 
@@ -36553,6 +36652,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
       }
 
       function onClick(e) {
+        if (Store.getChat(convId)?.lanMirror) return;
         // Proposal: "Use this" = lock + open the canvas on that screen; "Refine"
         // = pre-fill the composer with a refine prompt targeted at that direction.
         const prop = e.target.closest('[data-prop-use],[data-prop-refine]');
@@ -36591,7 +36691,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           generation: epoch, lanMirror: !!(convId && Store.getChat(convId)?.lanMirror) }),
         onIdeUpdate: (fn) => { ideListeners.add(fn); return () => ideListeners.delete(fn); },
         splitTurns: splitUserTurns, segmentAgentText: segmentAgent,
-        modelLabel: agentSessionModelLabel, workingLabel: agentWorkingLabel };
+        modelLabel: agentSessionModelLabel, workingLabel: agentWorkingLabel, lanPresentation };
     })();
 
     /* ==================== DesignPreview: project files + design canvas ==================== */
@@ -37570,6 +37670,12 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         on(tabDesign, 'click', () => switchTo('design'));
         on(tabRoadmap, 'click', () => switchTo('roadmap'));
         Store.subscribe('settings', applyLanHostMode);
+        Store.subscribe('activeChat', () => {
+          if (!isLanHostMode()) return;
+          const conv = Store.getActiveChat();
+          const next = ['agent', 'cowork', 'design'].includes(conv?.mode) ? conv.mode : 'server';
+          if (mode !== next || (next !== 'server' && AgentView.ideSnapshot().convId !== conv?.id)) setMode('server');
+        });
         applyLanHostMode();
 
         const wdDialog = qs('#workdir-dialog');
@@ -37667,12 +37773,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         if (lanHostApplied === hostLan) return;
         lanHostApplied = hostLan;
         if (hostLan) {
-          Store.setSidebarMode('chat');
-          if (mode !== 'server') setMode('server');
-          else {
-            Composer.setMode('server');
-            Messages.renderChat(Store.getActiveChat());
-          }
+          setMode('server');
         } else if (mode === 'server') {
           Composer.setMode('server');
           Messages.renderChat(Store.getActiveChat());
@@ -37864,24 +37965,30 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         modePill.textContent = m === 'cowork' ? 'Cowork' : m === 'design' ? 'Design mode' : 'Agent mode';
         // Design's header shows the project folder instead of a mode pill.
         modePill.hidden = m === 'design';
-        const workdir = Store.getState().ui.agentWorkdir || Store.getSettings().workdirs?.[m] || 'Choose a workspace';
+        const conv = Store.getActiveChat();
+        const workdir = conv?.lanMirror ? conv.clientView?.workdir || conv.workdir || 'Client workspace'
+          : Store.getState().ui.agentWorkdir || Store.getSettings().workdirs?.[m] || 'Choose a workspace';
         setWorkdirPill(pathPill, workdir, m);
       }
 
       function setMode(m) {
-        if (isLanHostMode() && m !== 'server') m = 'server';
+        const host = isLanHostMode();
+        if (host) {
+          const sourceMode = Store.getActiveChat()?.mode;
+          m = ['agent', 'cowork', 'design'].includes(sourceMode) ? sourceMode : 'server';
+        }
         if (m !== 'cowork') LanCowork.setActive(false);
         if (m !== 'server') ArtifactCanvas.close();
         mode = m;
         if (m === 'server' || m === 'roadmap') chatUiTarget = m;
-        setActiveTab(m);
+        setActiveTab(host ? 'server' : m);
         // Roadmap owns the progress metrics below the title. Pipe modes do not
         // re-render Messages, so hide them explicitly on every mode switch.
         const roadmapStats = qs('#roadmap-head-stats');
         if (roadmapStats) roadmapStats.hidden = m !== 'roadmap';
         // The sidebar follows the tab: list and active item of the current mode.
         // BEFORE AgentView.start, which reads the active conversation.
-        Store.setSidebarMode(m === 'server' ? 'chat' : m);
+        Store.setSidebarMode(host || m === 'server' ? 'chat' : m);
         const piped = m === 'agent' || m === 'cowork' || m === 'design';
         document.body.classList.toggle('pipe-mode', piped);
         document.body.classList.toggle('agent-cowork-mode', m === 'agent' || m === 'cowork');
@@ -37906,7 +38013,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           const active = isLanHostMode() ? Store.getActiveChat() : Store.ensureActiveChat();
           Messages.renderChat(active);
         }
-        if (m === 'design') { DesignRuntime.start(); DesignPreview.start(); }
+        if (m === 'design' && !host && !Store.getActiveChat()?.lanMirror) { DesignRuntime.start(); DesignPreview.start(); }
         else { DesignRuntime.stop(); DesignPreview.stop(); }
       }
 

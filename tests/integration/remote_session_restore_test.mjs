@@ -19,8 +19,8 @@ const frame = (value) => '\x1e' + JSON.stringify(value) + '\n';
 const STORY = 'The keeper read the note twice.\n';
 
 // One runtime process, driven line by line like the host drives it.
-function runtime(binary, kind, work, sessions) {
-  const child = spawn(binary, ['--non-interactive', '--jsonl', '--remote-base-url', 'http://127.0.0.1:1',
+function runtime(binary, kind, work, sessions, endpoint = 'http://127.0.0.1:1') {
+  const child = spawn(binary, ['--non-interactive', '--jsonl', '--remote-base-url', endpoint,
     '--remote-model', 'restore-fixture', '--nothink', '-c', '8192', '-n', '256', '--chdir', work],
   { cwd: work, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env,
     DS4UI_REMOTE_TOOL_PROTOCOL: 'openai', DS4UI_RUNTIME_NAME: kind, DS4UI_REMOTE_VISION: '',
@@ -85,7 +85,7 @@ for (const binary of binaries) for (const kind of ['agent', 'cowork']) {
     const storyStat = fs.statSync(path.join(work, 'story.md'));
 
     // Restart: a new process restores the conversation.
-    const second = runtime(binary, kind, work, sessions); live.push(second.child); procs.push(second);
+    const second = runtime(binary, kind, work, sessions, 'http://127.0.0.1:2'); live.push(second.child); procs.push(second);
     await second.ready();
     await second.send(`/switch ${saved[1]}`);
     assert.match(second.state.stdout, new RegExp(`switched to session ${saved[1]} \\(${saved[2]} messages restored`));
@@ -100,7 +100,7 @@ for (const binary of binaries) for (const kind of ['agent', 'cowork']) {
     assert.equal(before[1].content, 'Write the story.\n');
     assert.deepEqual(restored.at(-1), { role: 'user', content: 'What did you write?\n' });
     assert.equal(restored[0].role, 'system');
-    row.checks.push('restored conversation resent byte for byte');
+    row.checks.push('restored conversation resent byte for byte to a different endpoint');
 
     // An old call ID can never be admitted again in the restored session.
     second.state.requests.length = 0;

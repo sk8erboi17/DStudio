@@ -24,8 +24,8 @@ const write = (file, content) => '<｜DSML｜tool_calls>' +
   `<｜DSML｜parameter name="path" string="true">${file}${CLOSE}` +
   `<｜DSML｜parameter name="content" string="true">${content}${CLOSE}</｜DSML｜invoke></｜DSML｜tool_calls>`;
 
-function design() {
-  const child = spawn(binary, ['--remote-base-url', 'http://127.0.0.1:1', '--remote-model', 'restore-fixture',
+function design(endpoint = 'http://127.0.0.1:1') {
+  const child = spawn(binary, ['--remote-base-url', endpoint, '--remote-model', 'restore-fixture',
     '--workspace', workspace, '--jsonl', '--nothink', '-c', '16384', '-n', '2048'],
   { cwd: root, env: { ...process.env, DSTUDIO_DESIGN_CACHE_DIR: cache }, stdio: ['pipe', 'pipe', 'pipe'] });
   const state = { events: [], requests: [], stderr: '', reply: null };
@@ -81,7 +81,7 @@ try {
   check('turn saved and listed as current');
   first.child.kill('SIGKILL'); live.length = 0;
 
-  const second = design(); live.push(second.child);
+  const second = design('http://127.0.0.1:2'); live.push(second.child);
   await second.ready();
   await second.send(`/switch ${sha}`);
   assert.equal(second.status(/^switched to/), `switched to ${sha} (${messages} messages restored)`,

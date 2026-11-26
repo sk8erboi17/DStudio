@@ -1,6 +1,6 @@
 # DStudio unified patch variants; exact base revisions are in bases.json.
 name=ds4-agent-jsonl
-version=106
+version=107
 patch=main-qwen.patch
 patch=laguna.patch
 makefile=build.mk

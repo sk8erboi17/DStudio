@@ -13876,9 +13876,10 @@ static int design_remote_run_turn(design_agent *a, const char *user_text) {
             }
             dsml_parser_free(&dsml);
             char msg[512];
-            snprintf(msg, sizeof(msg), "\nRemote model failed after automatic recovery: %s\n",
+            snprintf(msg, sizeof(msg), "\nRemote model request failed: %s\n",
                      err[0] ? err : "unknown error");
             out_text(msg, strlen(msg));
+            dstudio_remote_report_turn_error(err);
             design_project_finish_run(&a->project, "error");
             free(assistant);
             return 0;
