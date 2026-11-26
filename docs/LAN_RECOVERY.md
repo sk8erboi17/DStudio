@@ -5,6 +5,16 @@ status, logs or Stop. The mirror is a derived, in-memory view on the host. The
 client's saved conversation and files remain the sources for recovering work;
 a received mirror or a resident KV cache is not a durable-save receipt.
 
+Accepted sockets first enter bounded nonblocking header staging: at most sixteen
+connections and 1 MiB of header buffers. Idle browser preconnections and
+fragmented tunnel headers cannot block the HTTP owner. Only complete headers
+enter the existing authenticated route, at most one per owner pass; body bytes
+already received are preserved. Header reception has a five-second idle and
+thirty-second total network lease. Overload returns 503, oversized headers 431,
+and expired headers 408. Shutdown closes all candidates. Forked workers retire
+inherited header/mirror descriptors without taking locks or freeing shared
+allocator state; they retain only their own routed request.
+
 The HTTP owner now admits up to four mirror uploads, reserving at most 64 MiB
 of candidate body storage. Detached workers receive and validate at most 16 MiB
 per upload outside the control loop, plus at most 64 KiB of initial transport
@@ -25,6 +35,14 @@ shallowly immediately before serialization, avoiding an extra full JSON
 encode/decode of every transcript.
 The periodic refresh repairs a host restart at the same address: an unchanged
 client revision is never treated as proof that a volatile host mirror survives.
+The browser transport observes native upload progress. Positive byte progress
+renews a five-second idle lease; duplicate progress cannot keep a stalled upload
+alive. After upload completion, a bounded acknowledgement lease covers the
+host's thirty-second receive bound plus five seconds for transport/dispatch.
+The previous fixed eight-second request abort could repeatedly cut off a valid
+tunnel upload before the complete snapshot arrived. HTTP rejection, destination
+cancellation and missing acknowledgement remain explicit failures. Owner logs
+record received/expected byte counts and HTTP outcome without transcript text.
 
 Host supervision uses the client's raw native transcript and the same
 AgentView renderer and CSS as Agent, Cowork and Design. It no longer converts
@@ -87,6 +105,20 @@ the dimension comparison. It also checks mode selection, read-only controls and
 absence of local engine/workspace actions. Initial fixture/oracle failures and
 browser-launch failures are retained separately from passing receipts.
 
+The header regression also holds both an idle socket and incomplete headers
+while an unrelated real control request completes, then finishes the same
+fragmented request. A large UTF-8 mirror must survive byte for byte. The header
+unit test checks capacity/overload and verifies that an unrelated fork cannot
+retain canceled sockets. The browser transport test holds an actual HTTP
+acknowledgement beyond eight virtual seconds, exercises cancellation, HTTP
+rejection and the bounded missing acknowledgement, and separately labels its
+simulated upload-progress/stall case. Both the original host and the original
+browser transport fail their respective new regressions; failed receipts remain
+under ignored artifacts. The live investigation found the owner waiting in its
+old header recv loop and incomplete approximately 340 KiB client uploads over a
+Hamachi relay. This is evidence for those paths, not a tunnel bandwidth limit
+or a guarantee of end-to-end inference completion.
+
 Build the two pristine bundled engines in isolated directories, without weights:
 
 ```sh
@@ -115,7 +147,7 @@ cases; the two native cache-index and endpoint-change restoration probes also
 passed. These are scoped checks, not full `make check` or real-model quality
 qualification. Windows, Linux and CUDA were not run.
 
-After opening the signed app, the selected engine reached Ready and LAN was
+After opening the initial signed LAN-upload update, the selected engine reached Ready and LAN was
 enabled on the existing port without another engine restart. Live status,
 LAN health and model-catalog reads remained available during a task-owned
 incomplete mirror upload. That upload was closed without publication. All
@@ -123,6 +155,13 @@ eleven pre-existing host conversations and the exact host-store bytes were
 unchanged. A previous-app copy and pre-activation store backups are retained
 under ignored deployment artifacts. No client's Trash, chats or cache files
 were modified by this work.
+
+The later fragmented-header/slow-upload update passed the isolated native,
+browser and signed-bundle gates as well. Local GUI activation then waited on
+macOS renewing DStudio's Documents-folder permission after the ad-hoc signature
+changed. Its pre-activation host store remains backed up and byte-identical.
+An isolated packaging pass is not a Ready receipt for that user-profile launch;
+the OS permission must be resolved and the live listener/model checked again.
 
 ### Reconnecting and KV cache ownership
 

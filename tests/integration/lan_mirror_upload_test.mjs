@@ -55,6 +55,24 @@ try {
   let admissions = 0;
   assert.equal((await put(snapshot('ORIGINAL WORK'))).status, 200); admissions++;
   const initial = await read();
+  await check('idle connections and fragmented headers do not block an unrelated control request', async () => {
+    const connect = async prefix => {
+      const socket = net.connect(port, '127.0.0.1'); clients.add(socket);
+      let response = ''; socket.setEncoding('utf8'); socket.on('data', chunk => {response += chunk;});
+      socket.on('error', () => {});
+      const closed = new Promise(resolve => socket.once('close', () => {clients.delete(socket); resolve(response);}));
+      await once(socket, 'connect'); if (prefix) socket.write(prefix);
+      return {socket, closed};
+    };
+    const idle = await connect('');
+    const partial = await connect('GET /api/lan-health HTTP/1.1\r\nHost: localhost\r\n');
+    assert.equal((await request('/api/status')).status, 200);
+    assert.deepEqual(await read(), initial);
+    partial.socket.end('Connection: close\r\n\r\n');
+    assert.match(await partial.closed, /^HTTP\/1\.1 200 /);
+    idle.socket.destroy(); await idle.closed;
+    assert.deepEqual(await read(), initial);
+  });
   await check('two blocked uploads overlap without blocking status, logs, Stop or the previous mirror', async () => {
     const a = await upload('{', {length: 65536}), b = await upload('{', {length: 65536}); admissions += 2;
     await admitted(admissions);
@@ -108,6 +126,12 @@ try {
     assert.equal((await request('/api/status')).status, 200);
     assert.match(await held.closed, /^HTTP\/1\.1 408 /);
     assert.deepEqual(await read(), before);
+  });
+  await check('a complete large UTF-8 snapshot survives fragmented transport byte for byte', async () => {
+    const text = 'Saved work é 🦊\n'.repeat(25000), body = snapshot(text);
+    const sent = await upload(body); admissions++;
+    assert.match(await sent.closed, /^HTTP\/1\.1 200 /);
+    assert.equal((await read()).clients[0].chats[0].transcript, text);
   });
   await check('shutdown cancels an owned upload without waiting for its network deadline', async () => {
     const held = await upload('{', {length: 100}); admissions++; await admitted(admissions);

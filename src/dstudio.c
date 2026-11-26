@@ -11853,7 +11853,9 @@ static int route_get_or_static(int fd, const char *method, const char *path, int
 
 /* ==================== handling a connection ==================== */
 
-static void handle_connection(int fd) {
+#include "dstudio_http_headers.c"
+
+static void handle_connection_headers(int fd, char *req, size_t got, size_t header_len) {
     g_reply_cors = 0;
     g_cors_origin[0] = '\0';
 #ifdef _WIN32
@@ -11865,19 +11867,6 @@ static void handle_connection(int fd) {
     (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
 #endif
-
-    char req[REQ_BUF + 1];
-    size_t got = 0;
-    char *hdr_end = NULL;
-    while (got < REQ_BUF) {
-        ssize_t n = recv(fd, req + got, REQ_BUF - got, 0);
-        if (n <= 0) break;
-        got += (size_t)n;
-        req[got] = '\0';
-        if ((hdr_end = strstr(req, "\r\n\r\n")) != NULL) break;
-    }
-    if (!hdr_end) { close(fd); return; }
-    size_t header_len = (size_t)(hdr_end - req) + 4;
 
     long clen = content_length(req, header_len);
 
@@ -12362,6 +12351,7 @@ int main(int argc, char **argv)
     if (ds4ui_forced_port > 0) port = ds4ui_forced_port;   /* parent pre-picked a free port */
     int requested_port = port;
     g_http_port = port;
+    if (!http_headers_init()) { close(g_srv_fd); g_srv_fd = -1; return 1; }
 
 #ifndef _WIN32
     signal(SIGPIPE, SIG_IGN);
@@ -12439,6 +12429,7 @@ int main(int argc, char **argv)
     while (!g_stop) {
         chat_store_tick();
         lan_mirror_tick();
+        http_headers_tick();
         reap_child();
         resident_tick();
         kvs_tick();
@@ -12464,7 +12455,7 @@ int main(int argc, char **argv)
         /* Reaping a canceled helper must not delay the next admitted request.
          * Windows anonymous pipes have no writable poll event in this host;
          * their nonblocking writes are retried with a bounded active cadence. */
-        int poll_ms = g_store_write || g_lan_mirror_uploads || (g_model_rpc && g_model_rpc->stopping) || kvs_fast_tick() ? 10 : 200;
+        int poll_ms = g_store_write || g_lan_mirror_uploads || g_http_headers || (g_model_rpc && g_model_rpc->stopping) || kvs_fast_tick() ? 10 : 200;
 #ifdef _WIN32
         if (g_model_rpc) poll_ms = 10;
 #endif
@@ -12485,7 +12476,7 @@ int main(int argc, char **argv)
 
         if (pfd[0].revents & POLLIN) {
             int fd = accept(g_srv_fd, NULL, NULL);
-            if (fd >= 0) { drain_child(); handle_connection(fd); }
+            if (fd >= 0) { drain_child(); http_headers_accept(fd); }
         }
 
         /* push to the SSE clients: new pipe data wakes poll() immediately,
@@ -12493,6 +12484,7 @@ int main(int argc, char **argv)
         sse_flush();
     }
     sse_close_all();
+    http_headers_shutdown();
     chat_store_shutdown();
     lan_mirror_shutdown();
     kvs_shutdown();

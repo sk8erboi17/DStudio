@@ -15,7 +15,7 @@ typedef struct lan_mirror_upload {
     int fd, done, canceled, result, cors;
     char origin[256], id[128], name[160];
     char *initial, *body;
-    size_t initial_len, len;
+    size_t initial_len, len, received_len;
     long long admitted_ms;
     struct lan_mirror_upload *next;
 } lan_mirror_upload;
@@ -105,6 +105,7 @@ static void *lan_mirror_worker(void *context) {
 #endif
     /* Last access before returning: detached-thread lifetime ends here, and
      * the owner may retire the private candidate once it observes done. */
+    job->received_len = have;
     MIRROR_LOCK(); job->result = result; job->done = 1; MIRROR_UNLOCK();
     return 0;
 }
@@ -167,6 +168,10 @@ static void lan_mirror_tick(void) {
         lan_mirror_upload *job = g_lan_mirror_uploads;
         MIRROR_LOCK(); int done = job->done, canceled = job->canceled; MIRROR_UNLOCK();
         if (!done) return;
+        dstudio_log_event(job->result == 200 && !canceled ? "info" : "warn", "lan-mirror", 0,
+            "Snapshot upload %s: received %zu/%zu bytes (HTTP %d)",
+            canceled ? "canceled" : job->result == 200 ? "prepared" : "rejected",
+            job->received_len, job->len, job->result);
         int reply_cors = g_reply_cors;
         char origin[sizeof g_cors_origin]; memcpy(origin, g_cors_origin, sizeof origin);
         g_reply_cors = job->cors; cstr_copy(g_cors_origin, sizeof g_cors_origin, job->origin);

@@ -32488,21 +32488,47 @@ Choose however many stages, branches, and topics the subject actually warrants; 
       async function lanClientChatsPut(host, snapshot, signal) {
         const base = String(host || '').replace(/\/+$/, '');
         if (!base) return null;
-        const timeout = new AbortController();
-        const abort = () => timeout.abort();
-        signal?.addEventListener('abort', abort, { once: true });
-        if (signal?.aborted) abort();
-        const timer = setTimeout(abort, 8000);
-        try {
-          const r = await fetch(`${base}/api/lan-client/chats`, {
-            method: 'POST',
-            signal: timeout.signal,
-            headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'ds4web' },
-            body: JSON.stringify(snapshot),
-          });
-          if (!r.ok) throw new Error('lan mirror ' + r.status);
-          return await r.json();
-        } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
+        // One immutable body, owned by the publisher's single flight. Observe
+        // upload progress instead of aborting every valid slow upload at 8s.
+        // These are bounded mirror-network leases, never inference deadlines:
+        // 5s without upload progress, 35s including the host's 30s upload lease
+        // and acknowledgement. A destination change still cancels immediately.
+        const body = JSON.stringify(snapshot);
+        return new Promise((resolve, reject) => {
+          if (signal?.aborted) { reject(new DOMException('Canceled mirror upload', 'AbortError')); return; }
+          const xhr = new XMLHttpRequest();
+          let idle, deadline, settled = false, sent = 0;
+          const finish = (error, result) => {
+            if (settled) return;
+            settled = true; clearTimeout(idle); clearTimeout(deadline);
+            signal?.removeEventListener('abort', abort);
+            xhr.onload = xhr.onerror = xhr.onabort = null;
+            xhr.upload.onprogress = xhr.upload.onload = null;
+            error ? reject(error) : resolve(result);
+          };
+          const stop = (error) => { finish(error); xhr.abort(); };
+          const abort = () => stop(new DOMException('Canceled mirror upload', 'AbortError'));
+          const watch = () => {
+            clearTimeout(idle);
+            idle = setTimeout(() => stop(new Error('LAN mirror upload made no progress')), 5000);
+          };
+          xhr.upload.onprogress = (event) => { if (event.loaded > sent) { sent = event.loaded; watch(); } };
+          xhr.upload.onload = () => clearTimeout(idle);
+          xhr.onload = () => {
+            if (xhr.status < 200 || xhr.status >= 300) { finish(new Error('lan mirror ' + xhr.status)); return; }
+            try { finish(null, JSON.parse(xhr.responseText)); } catch (error) { finish(error); }
+          };
+          xhr.onerror = () => finish(new Error('LAN mirror network error'));
+          xhr.onabort = () => finish(new DOMException('Canceled mirror upload', 'AbortError'));
+          signal?.addEventListener('abort', abort, { once: true });
+          try {
+            xhr.open('POST', `${base}/api/lan-client/chats`);
+            xhr.setRequestHeader('Content-Type', 'application/json');
+            xhr.setRequestHeader('X-Requested-With', 'ds4web');
+            watch(); deadline = setTimeout(() => stop(new Error('LAN mirror acknowledgement expired')), 35000);
+            xhr.send(body);
+          } catch (error) { finish(error); }
+        });
       }
 
       // Local server-backed chat store (same machine/browser tabs). LAN clients
