@@ -569,6 +569,7 @@ typedef struct lan_client_snapshot {
     size_t json_len;
     long updated_ms;
     long touched_rev;   /* g_lan_clients_rev at its last publish: eviction order */
+    unsigned long long admission; /* whole snapshot generation, including resumed transfers */
     struct lan_client_snapshot *next;
 } lan_client_snapshot;
 static lan_client_snapshot *g_lan_clients = NULL;
@@ -11959,7 +11960,10 @@ static void handle_connection_headers(int fd, char *req, size_t got, size_t head
         if (!header_has(req, header_len, "x-requested-with: ds4web")) {
             send_json_cors(fd, "403 Forbidden", "{\"ok\":false,\"error\":\"unauthorized\"}"); close(fd); return;
         }
-        if (!lan_mirror_begin(fd, req + header_len, got - header_len, clen)) close(fd);
+        int adopted = strchr(path, '?')
+            ? lan_mirror_part_begin(fd, path, req + header_len, got - header_len, clen)
+            : lan_mirror_begin(fd, req + header_len, got - header_len, clen);
+        if (!adopted) close(fd);
         return;
     }
 

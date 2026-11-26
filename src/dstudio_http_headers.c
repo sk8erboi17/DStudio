@@ -104,6 +104,7 @@ static void http_headers_after_fork(void) {
     g_http_headers = NULL; g_http_header_count = 0;
     for (lan_mirror_upload *job = g_lan_mirror_uploads; job; job = job->next) close(job->fd);
     g_lan_mirror_uploads = NULL; g_lan_mirror_upload_count = g_lan_mirror_upload_bytes = 0;
+    g_lan_mirror_transfers = NULL;
 }
 #endif
 

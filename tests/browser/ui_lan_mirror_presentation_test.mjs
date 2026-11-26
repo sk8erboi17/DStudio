@@ -20,6 +20,7 @@ const initial = user('Keep my work and fix the parser.') + 'Check **line endings
   ev({type: 'todos', todos: [{text: 'Keep earlier files', status: 'completed'}, {text: 'Verify recovery', status: 'completed'}]}) +
   '## Verified result\n\n- Preserved **earlier work**.\n- Checked `CRLF` and `LF`.\n\n| Input | Result |\n| --- | --- |\n| CRLF | pass |\n\n```python\nprint("é 🦊")\n```\n';
 let raw = initial, working = false, revision = 0, snapshot = null;
+const assembling = new Map();
 const uploads = [], hostActions = [];
 const status = (host = false) => ({mode: host ? 'server' : 'agent', running: true, ready: true, loadPct: 100,
   agentWorking: !host && working, agentSessionWorking: false, lan: host,
@@ -32,7 +33,17 @@ const host = await uiMockServer(async (req, res, url) => {
   if (url.pathname === '/api/status') {jsonReply(res, status(true)); return true;}
   if (url.pathname === '/api/lan-health') {jsonReply(res, {ok: true, app: 'DStudio', ready: true, running: true, lan: true}); return true;}
   if (url.pathname === '/api/lan-client/chats') {
-    if (req.method === 'POST') {snapshot = await requestBody(req); uploads.push(structuredClone(snapshot)); revision++; jsonReply(res, {ok: true});}
+    if (req.method === 'POST') {
+      if (url.searchParams.has('part')) {
+        const id = url.searchParams.get('part'), offset = Number(url.searchParams.get('offset')), total = Number(url.searchParams.get('total'));
+        const chunks = []; for await (const chunk of req) chunks.push(chunk); const bytes = Buffer.concat(chunks);
+        let transfer = assembling.get(id);
+        if (!transfer) {transfer = {bytes: Buffer.alloc(total), have: 0}; assembling.set(id, transfer);}
+        assert.equal(offset, transfer.have); bytes.copy(transfer.bytes, offset); transfer.have += bytes.length;
+        if (transfer.have === total) {snapshot = JSON.parse(transfer.bytes.toString('utf8')); uploads.push(structuredClone(snapshot)); revision++;}
+        jsonReply(res, {ok: true, protocol: 1, next: transfer.have, complete: transfer.have === total, rev: revision});
+      } else {snapshot = await requestBody(req); uploads.push(structuredClone(snapshot)); revision++; jsonReply(res, {ok: true});}
+    }
     else jsonReply(res, {ok: true, rev: revision, clients: snapshot ? [snapshot] : []});
     return true;
   }

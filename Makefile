@@ -1932,9 +1932,14 @@ $(TEST_BUILD)/http-headers-unit: tests/unit/http_headers_unit.c $(SRC) $(SUBSRC)
 	@mkdir -p $(TEST_BUILD)
 	$(CC) $(CFLAGS) $< -o $@
 
-test-lan-recovery: $(TEST_SERVER) $(TEST_BUILD)/lan-mirror-unit $(TEST_BUILD)/http-headers-unit $(TEST_BUILD)/model-rpc-stream-probe
+$(TEST_BUILD)/lan-mirror-parts-unit: tests/unit/lan_mirror_parts_unit.c $(SRC) $(SUBSRC) $(GEN) $(LOADING_GEN) $(ANNOTATOR_GEN)
+	@mkdir -p $(TEST_BUILD)
+	$(CC) $(CFLAGS) $< -o $@
+
+test-lan-recovery: $(TEST_SERVER) $(TEST_BUILD)/lan-mirror-unit $(TEST_BUILD)/http-headers-unit $(TEST_BUILD)/lan-mirror-parts-unit $(TEST_BUILD)/model-rpc-stream-probe
 	@$(TEST_BUILD)/lan-mirror-unit
 	@$(TEST_BUILD)/http-headers-unit
+	@$(TEST_BUILD)/lan-mirror-parts-unit
 	@node tests/unit/lan_mirror_publisher_test.mjs
 	@node tests/integration/lan_mirror_upload_test.mjs $(TEST_SERVER)
 	@node tests/integration/remote_lan_recovery_test.mjs $(TEST_BUILD)/model-rpc-stream-probe
@@ -1944,6 +1949,8 @@ test-lan-recovery: $(TEST_SERVER) $(TEST_BUILD)/lan-mirror-unit $(TEST_BUILD)/ht
 	@DSTUDIO_TEST_BROWSER=chromium node tests/browser/ui_lan_mirror_presentation_test.mjs
 	@DSTUDIO_TEST_BROWSER=webkit node tests/browser/ui_lan_mirror_transport_test.mjs
 	@DSTUDIO_TEST_BROWSER=chromium node tests/browser/ui_lan_mirror_transport_test.mjs
+	@DSTUDIO_TEST_BROWSER=webkit node tests/browser/ui_lan_mirror_parts_native_test.mjs $(TEST_SERVER)
+	@DSTUDIO_TEST_BROWSER=chromium node tests/browser/ui_lan_mirror_parts_native_test.mjs $(TEST_SERVER)
 
 # Explicit isolated build directories, never an implicit rebuild/restart of a
 # user's engine. See docs/LAN_RECOVERY.md for the source-only native build gate.

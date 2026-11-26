@@ -32488,13 +32488,13 @@ Choose however many stages, branches, and topics the subject actually warrants; 
       async function lanClientChatsPut(host, snapshot, signal) {
         const base = String(host || '').replace(/\/+$/, '');
         if (!base) return null;
-        // One immutable body, owned by the publisher's single flight. Observe
-        // upload progress instead of aborting every valid slow upload at 8s.
-        // These are bounded mirror-network leases, never inference deadlines:
-        // 5s without upload progress, 35s including the host's 30s upload lease
-        // and acknowledgement. A destination change still cancels immediately.
-        const body = JSON.stringify(snapshot);
-        return new Promise((resolve, reject) => {
+        // One immutable bounded UTF-8 blob, never a queue of transcript copies.
+        // Small snapshots retain the legacy contract. Larger ones use 8 KiB
+        // acknowledged parts: a tunnel reconnect replays only the same part,
+        // never a model request or a tool. The host publishes only complete JSON.
+        const body = new Blob([JSON.stringify(snapshot)], { type: 'application/json' });
+        if (body.size > 16 * 1024 * 1024) throw new Error('LAN mirror exceeds the 16 MiB snapshot limit');
+        const request = (url, payload) => new Promise((resolve, reject) => {
           if (signal?.aborted) { reject(new DOMException('Canceled mirror upload', 'AbortError')); return; }
           const xhr = new XMLHttpRequest();
           let idle, deadline, settled = false, sent = 0;
@@ -32515,20 +32515,54 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           xhr.upload.onprogress = (event) => { if (event.loaded > sent) { sent = event.loaded; watch(); } };
           xhr.upload.onload = () => clearTimeout(idle);
           xhr.onload = () => {
-            if (xhr.status < 200 || xhr.status >= 300) { finish(new Error('lan mirror ' + xhr.status)); return; }
+            if (xhr.status < 200 || xhr.status >= 300) {
+              let value; try { value = JSON.parse(xhr.responseText); } catch { /* malformed error */ }
+              finish(Object.assign(new Error('lan mirror ' + xhr.status), { status: xhr.status, restart: value?.restart === true })); return;
+            }
             try { finish(null, JSON.parse(xhr.responseText)); } catch (error) { finish(error); }
           };
           xhr.onerror = () => finish(new Error('LAN mirror network error'));
           xhr.onabort = () => finish(new DOMException('Canceled mirror upload', 'AbortError'));
           signal?.addEventListener('abort', abort, { once: true });
           try {
-            xhr.open('POST', `${base}/api/lan-client/chats`);
+            xhr.open('POST', url);
             xhr.setRequestHeader('Content-Type', 'application/json');
             xhr.setRequestHeader('X-Requested-With', 'ds4web');
             watch(); deadline = setTimeout(() => stop(new Error('LAN mirror acknowledgement expired')), 35000);
-            xhr.send(body);
+            xhr.send(payload);
           } catch (error) { finish(error); }
         });
+        const endpoint = `${base}/api/lan-client/chats`, partSize = 8192;
+        if (body.size <= partSize) return request(endpoint, body);
+        const random = new Uint8Array(16); crypto.getRandomValues(random);
+        const id = Array.from(random, byte => byte.toString(16).padStart(2, '0')).join('');
+        const client = String(snapshot.clientId || '');
+        if (!/^[\w.-]{3,119}$/.test(client)) throw new Error('Invalid LAN mirror client identity');
+        const pause = ms => new Promise((resolve, reject) => {
+          const abort = () => { clearTimeout(timer); signal?.removeEventListener('abort', abort); reject(new DOMException('Canceled mirror upload', 'AbortError')); };
+          const timer = setTimeout(() => { signal?.removeEventListener('abort', abort); resolve(); }, ms);
+          signal?.addEventListener('abort', abort, {once: true}); if (signal?.aborted) abort();
+        });
+        let offset = 0, restarted = false, result;
+        while (offset < body.size) {
+          const end = Math.min(body.size, offset + partSize), part = body.slice(offset, end);
+          const query = new URLSearchParams({part: id, client, offset: String(offset), total: String(body.size)});
+          let restart = false;
+          for (let attempt = 0; ; attempt++) {
+            try { result = await request(`${endpoint}?${query}`, part); break; }
+            catch (error) {
+              if (error.restart && !restarted) { restarted = true; restart = true; break; }
+              if (error.name === 'AbortError' || attempt >= 3 ||
+                  (error.status && ![408, 503].includes(error.status))) throw error;
+              await pause(250 * 2 ** attempt);
+            }
+          }
+          if (restart) { offset = 0; continue; }
+          if (result?.ok !== true || result.protocol !== 1 || result.next !== end || result.complete !== (end === body.size))
+            throw new Error('LAN host did not acknowledge the exact mirror part; update the host app');
+          offset = end;
+        }
+        return result;
       }
 
       // Local server-backed chat store (same machine/browser tabs). LAN clients

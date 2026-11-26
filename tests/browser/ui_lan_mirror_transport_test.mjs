@@ -32,7 +32,7 @@ async function send(index) {
     window.uploadComplete = false;
     window.controller = new AbortController();
     window.outcome = {state: 'pending'};
-    window.snapshot = {clientId: 'transport-client', chats: [{id: 'saved', transcript: 'SAVED WORK é 🦊\n'.repeat(2000)}]};
+    window.snapshot = {clientId: 'transport-client', chats: [{id: 'saved', transcript: 'SAVED WORK é 🦊\n'.repeat(100)}]};
     lanClientChatsPut(location.origin, snapshot, controller.signal).then(value => {outcome = {state: 'done', value};},
       error => {outcome = {state: 'failed', name: error.name, error: error.message};});
   });

@@ -44,6 +44,30 @@ tunnel upload before the complete snapshot arrived. HTTP rejection, destination
 cancellation and missing acknowledgement remain explicit failures. Owner logs
 record received/expected byte counts and HTTP outcome without transcript text.
 
+For snapshots above 8 KiB, the current browser sender uses sequential 8 KiB
+UTF-8 parts instead of a single large request. The query protocol carries a
+random immutable snapshot ID, client ID, byte offset and total byte count.
+The existing LAN POST allowlist/CSRF/CORS boundary still applies. Each part has
+the same bounded network lease; a slow complete snapshot can span many leases
+without losing confirmed bytes. At most three exact retries per part are
+allowed after network/408/503 failures. Other rejection is terminal. A restarted
+host can request one bounded restart from offset zero. There is no retry of a
+model request or tool in this mirror-only protocol.
+
+The host permits four receiving transfers and eight bounded active/completed
+receipts. Receiving candidates share the upload pool's 64 MiB reservation and
+16 MiB per-snapshot ceiling; a transfer has at most 2048 parts. Only one worker
+owns a transfer candidate at a time. Workers allocate/copy/validate privately,
+then the owner publishes its offset receipt. Duplicate bytes must match; gaps,
+changed identities/totals or conflicting final bytes are rejected. Final JSON
+and client identity are validated before atomic whole-snapshot publication.
+Its original admission generation is checked against newer committed snapshots.
+The host never displays partial JSON. A completed receipt stores only the last
+part's SHA-256 and offset/length, so a lost final acknowledgement can be retried
+without another publication or a second transcript copy. Entries expire after
+90 seconds idle and are all retired at shutdown. Small snapshots and older
+clients retain the legacy endpoint; both peers must be updated to use parts.
+
 Host supervision uses the client's raw native transcript and the same
 AgentView renderer and CSS as Agent, Cowork and Design. It no longer converts
 tool events into a simplified Chat view. Thinking disclosures, tool timelines,
@@ -118,6 +142,25 @@ under ignored artifacts. The live investigation found the owner waiting in its
 old header recv loop and incomplete approximately 340 KiB client uploads over a
 Hamachi relay. This is evidence for those paths, not a tunnel bandwidth limit
 or a guarantee of end-to-end inference completion.
+
+The resumable-transfer unit/HTTP checks cover duplicate parts, truncated
+connections after an acknowledged prefix, final-ACK loss, final client-identity
+revalidation, stale assembled candidates, shared memory/count limits and
+deterministic expiry. ASan/UBSan also execute the production part worker/owner
+(leak detection is unavailable on this macOS runtime). Catalog entries grow
+from 328 to 336 bytes for the admission generation; current upload metadata is
+744 bytes and a transfer receipt is 336 bytes on arm64 macOS. These catalog
+entries are not per-token copied values.
+
+The slow browser/native test sends an authored JSON snapshot above 340 KiB through a
+local TCP proxy that forwards 2 KiB every 200 ms. The complete transfer exceeds
+the old 30-second whole-request lease; every part advances within its bounded
+lease. It loses one intermediate ACK and the final ACK, compares retry identity
+and bytes, checks control responsiveness/absence of partial publication, then
+requires the exact original UTF-8 snapshot and one catalog revision. WebKit and
+Chromium exercise actual XMLHttpRequest and the real native owner. The proxy is
+fault injection, not a real Hamachi bandwidth measurement or an inference test.
+Initial fixture failures and the original live failed receipts remain retained.
 
 Build the two pristine bundled engines in isolated directories, without weights:
 
