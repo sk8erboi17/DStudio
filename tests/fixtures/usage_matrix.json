@@ -7519,7 +7519,7 @@
               "file": "tests/browser/ui_workflow_playwright_test.mjs",
               "target": "test-ui-workflow",
               "evidence": "simulated",
-              "covers": "Pause holds after the current save, Next phase admits exactly one turn and Resume runs the remaining phases in order."
+              "covers": "Pause holds after the current save, Run one phase admits exactly one turn and Resume runs the remaining phases in order."
             }
           ]
         },

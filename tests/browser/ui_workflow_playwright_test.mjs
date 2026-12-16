@@ -219,6 +219,12 @@ async function requestedPhase(count) {
   }
   assert.equal(phases.length, count);
 }
+// The whole form, with its Start button, fits the window without scrolling.
+async function startIsOnScreen(target) {
+  const start = await target.locator('#wf-start').boundingBox(), { height } = target.viewportSize();
+  assert.ok(start && start.y >= 0 && start.y + start.height <= height, `Start is off screen: ${JSON.stringify(start)}`);
+  assert.equal(await target.locator('#workflow-surface').evaluate(node => node.scrollTop), 0);
+}
 async function editSetup() {
   const edit = page.locator('#wf-edit-setup');
   if (!(await page.locator('#wf-mission').isVisible()) && await edit.isVisible()) await edit.click();
@@ -284,9 +290,12 @@ try {
     await page.locator('#btn-workflow').click();
     await page.locator('#workflow-surface').waitFor({ state: 'visible' });
     assert.equal(await page.locator('#composer-input').isVisible(), false);
-    assert.equal(await page.locator('#wf-steps button').count(), 4);
+    assert.equal(await page.locator('#wf-steps [data-phase]').count(), 4);
     assert.equal(await page.locator('#wf-steps [data-state="waiting"]').count(), 4);
     assert.equal(await page.locator('#wf-tools').isVisible(), true);
+    await startIsOnScreen(page);
+    for (const id of ['#wf-play', '#wf-next', '#wf-stop'])
+      assert.equal(await page.locator(id).isVisible(), false, `${id} has nothing to act on before a run`);
     assert.equal(starts.length, 0);
     assert.equal(sends.length, 0);
     assert.equal(await page.locator('#wf-wait').count(), 0, 'Idle setup must not imply active work');
@@ -303,19 +312,21 @@ try {
     await editSetup();
     await page.locator('#wf-mission').fill('Review recorded account and session boundaries.');
     await page.locator('#wf-target').fill(targetUrl);
+    assert.equal(await page.locator('#wf-authorized').isVisible(), false, 'Only a profile gated by an authorization asks for it');
     await page.locator('#wf-profile').selectOption('red-authorized');
+    await startIsOnScreen(page);
     await page.locator('#wf-authorized').check();
     assert.equal(await page.locator('#wf-mission').inputValue(), 'Review recorded account and session boundaries.');
     assert.equal(await page.locator('#wf-target').inputValue(), targetUrl);
     await page.locator('#wf-loop').uncheck();
-    await page.locator('#wf-play').click();
+    await page.locator('#wf-start').click();
     await admitted(1);
     assert.deepEqual({ kind: starts[0].kind, workdir: starts[0].workdir, mission: starts[0].mission,
       targetUrl: starts[0].targetUrl, profile: starts[0].profile, authorized: starts[0].authorized },
     { kind: 'gsa', workdir: workspace, mission: 'Review recorded account and session boundaries.',
       targetUrl, profile: 'red-authorized', authorized: true });
     row.start = starts[0];
-    await page.locator('#wf-profile-meta').filter({ hasText: /Passive/i }).waitFor();
+    await page.locator('#wf-profile-meta').filter({ hasText: /^Passive · Red authorized was requested$/ }).waitFor();
     row.labels = await checkLabels();
     await page.setViewportSize({ width: 600, height: 900 });
     row.narrowCurrentLabels = await checkLabels();
@@ -378,6 +389,16 @@ try {
     assert.equal(await page.locator('#wf-activity').getAttribute('aria-busy'), 'false');
     assert.equal(phases.length, 0);
     raw += event({ type: 'tool_result', name: 'read', output: 'scoped capture received' });
+    await page.clock.runFor(600);
+    const call = page.locator('#wf-activity .wf-event').filter({ hasText: 'captures/live-scope.txt' });
+    await page.locator('#wf-activity .wf-event[data-state="saved"]').waitFor();
+    assert.equal(await page.locator('#wf-activity .wf-event').count(), 1, 'A tool call and its result are one row');
+    await call.locator('summary').focus();
+    await page.keyboard.press('Enter');
+    assert.match(await call.locator('.wf-event-body').innerText(), /scoped capture received/);
+    await page.clock.runFor(600);
+    assert.equal(await call.locator('details').evaluate(node => node.open), true, 'An open row stays open while the view refreshes');
+    assert.equal(await call.locator('summary').evaluate(node => node === document.activeElement), true, 'and keeps the focus');
   });
 
   await step('a pending native save stays saving and Pause holds exactly the next unsent phase', async () => {
@@ -423,7 +444,38 @@ try {
     assert.equal(starts.length, 1);
     assert.equal(sends.length, 4);
     assert.equal(new Set(phases.map(p => `${p.runId}:${p.phase}`)).size, 4);
+    await page.locator('#wf-open-result').click();
+    await page.locator('#wf-output h2').filter({ hasText: 'Verdict: inconclusive' }).waitFor();
     await capture('gsa-complete-light');
+    for (const id of ['#wf-play', '#wf-next', '#wf-stop'])
+      assert.equal(await page.locator(id).isVisible(), false, `${id} has nothing to act on after the run`);
+  });
+
+  await step('the keyboard keeps its place while moving through phases and tabs', async () => {
+    await page.locator('#wf-steps button[data-phase="validation"]').focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.phase), 'validation');
+    assert.equal(await page.locator('#wf-steps button[data-phase="validation"]').getAttribute('aria-pressed'), 'true');
+    await page.locator('#wf-tab-output').focus();
+    for (const tab of ['activity', 'findings', 'evidence', 'output']) {
+      await page.keyboard.press('ArrowRight');
+      assert.equal(await page.evaluate(() => document.activeElement.dataset.tab), tab);
+      assert.equal(await page.locator(`#wf-${tab}`).isVisible(), true);
+    }
+  });
+
+  await step('New analysis can be cancelled without losing the run on screen', async () => {
+    await editSetup();
+    assert.equal(await page.locator('#wf-mission').inputValue(), 'Review recorded account and session boundaries.');
+    await startIsOnScreen(page);
+    await page.locator('#wf-mission').fill('');
+    await page.locator('#wf-target').fill('');
+    await page.locator('#wf-start').click();
+    await page.locator('#wf-error').filter({ hasText: 'Enter a mission or a target URL first.' }).waitFor();
+    assert.equal(starts.length, 1);
+    await page.locator('#wf-cancel-setup').click();
+    assert.equal(await page.locator('#wf-error').isVisible(), false);
+    assert.equal(await page.locator('#wf-steps [data-state="saved"]').count(), 4);
   });
 
   await step('artifact preview shows actual host bytes and not the phase view text', async () => {
@@ -435,6 +487,9 @@ try {
     assert.ok(fileReads.includes(report), 'Artifact selection must read through the host endpoint');
     assert.equal(await page.locator('#wf-preview-text').textContent(), files.get(report));
     await capture('gsa-report-preview');
+    await page.locator('#wf-preview-close').click();
+    await page.locator('#wf-details').waitFor({ state: 'visible' });
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.path), report, 'Closing a file returns to it in the list');
   });
 
   await step('RSA uses its own admission and phases, and Stop ignores a late accepted save', async () => {
@@ -442,7 +497,7 @@ try {
     await editSetup();
     await page.locator('#wf-mission').fill('Map the captured public frontend into STRUCTURE.MD.');
     await page.locator('#wf-target').fill(targetUrl);
-    await page.locator('#wf-play').click();
+    await page.locator('#wf-start').click();
     await admitted(5);
     assert.equal(starts[1].kind, 'rsa');
     assert.equal(starts[1].targetUrl, targetUrl);
@@ -457,12 +512,12 @@ try {
     await page.locator('#wf-stop').click();
     await until(() => document.querySelector('#wf-status[data-state="stopped"]'));
     assert.equal(await page.locator('#wf-wait').count(), 0, 'Stopped persistence does not show active work');
-    assert.equal(await page.locator('#wf-play').isEnabled(), false, 'New analysis waits until the native phase-save owner settles');
+    assert.equal(await page.locator('#wf-start').isEnabled(), false, 'New analysis waits until the native phase-save owner settles');
     assert.equal(starts.length, 2);
     const pending = saveBarrier; saveBarrier = null; pending.release();
     const reply = await response; assert.ok(reply.value, reply.error?.message);
     await saved(1);
-    await until(() => !document.querySelector('#wf-play').disabled);
+    await until(() => !document.querySelector('#wf-start').disabled);
     await flush();
     assert.equal(sends.length, 5, 'A cancelled save response must not send Capture');
     assert.equal(interrupts.length, 0, 'A finished runtime turn does not require an interrupt during phase persistence');
@@ -490,7 +545,7 @@ try {
     await editSetup();
     await page.locator('#wf-mission').fill('Check the evidence rejection path.');
     rejectNextPhase = true;
-    await page.locator('#wf-play').click();
+    await page.locator('#wf-start').click();
     await admitted(6);
     finishTurn();
     await page.locator('#wf-error').filter({ hasText: 'Fixture rejected unsupported evidence' }).waitFor();
@@ -499,6 +554,8 @@ try {
     assert.equal(await page.locator('#wf-steps [data-state="saved"]').count(), 0);
     assert.ok(await page.locator('#wf-steps [data-state="incomplete"]').count() >= 1);
     assert.equal(files.has(`${runs.get('gsa-ui-3').dir}/selection.json`), false);
+    await page.locator('#wf-activity .wf-event').filter({ hasText: 'Not saved' }).waitFor();
+    assert.equal(await page.locator('#wf-activity [data-state="running"]').count(), 0, 'Nothing looks busy in a run that has ended');
     await capture('gsa-rejected');
   });
 
@@ -521,7 +578,7 @@ try {
     await editSetup();
     await page.locator('#wf-mission').fill('Check cancellation during native preparation.');
     startBarrier = barrier();
-    await page.locator('#wf-play').click();
+    await page.locator('#wf-start').click();
     const deadline = Date.now() + 10000;
     while (starts.length < 4) {
       if (Date.now() >= deadline) throw Error('The native preparation request did not arrive');
@@ -543,7 +600,7 @@ try {
     await page.locator('#wf-mode-rsa').click();
     await editSetup();
     await page.locator('#wf-mission').fill('Check stopping an active runtime turn.');
-    await page.locator('#wf-play').click();
+    await page.locator('#wf-start').click();
     await admitted(7);
     assert.match(sends[6].prompt, /FLOW_UI:rsa:rsa-ui-5:inventory/);
     assert.equal(working, true);
@@ -566,7 +623,8 @@ try {
     files.delete(filename);
     await page.locator('#wf-iterations').selectOption(run.id);
     await page.locator('#wf-error').filter({ hasText: 'Fixture file does not exist' }).waitFor();
-    assert.equal(await page.locator('#wf-play').isEnabled(), true);
+    assert.equal(await page.locator('#wf-edit-setup').isVisible(), true);
+    assert.equal(await page.locator('#wf-start').isEnabled(), true);
     assert.equal(await page.locator('#wf-status').getAttribute('data-state'), 'unavailable');
     files.set(filename, content);
     const sendCount = sends.length, startCount = starts.length;
@@ -586,6 +644,8 @@ try {
     await page.locator('#wf-steps [data-phase="validation"]').click();
     await page.locator('#wf-tab-findings').click();
     await page.locator('#wf-findings').filter({ hasText: 'Recorded session boundary' }).waitFor();
+    await capture('gsa-findings-light');
+    await page.locator('#wf-tab-evidence').click();
     await page.locator('#wf-evidence').filter({ hasText: 'Captured headers contain the session boundary.' }).waitFor();
     assert.deepEqual(evidence.errors, []);
     files.set(filename, original);
@@ -595,7 +655,7 @@ try {
   await step('a new GSA turn without structured output cannot resave an older run phase event', async () => {
     await editSetup();
     await page.locator('#wf-mission').fill('Verify old phase events cannot be reused.');
-    await page.locator('#wf-play').click();
+    await page.locator('#wf-start').click();
     await admitted(8);
     assert.match(sends[7].prompt, /FLOW_UI:gsa:gsa-ui-6:selection/);
     const phaseCount = phases.length;
@@ -615,7 +675,7 @@ try {
     await editSetup();
     await page.locator('#wf-mission').fill('Review another recorded path after each saved report.');
     await page.locator('#wf-loop').check();
-    await page.locator('#wf-play').click();
+    await page.locator('#wf-start').click();
     await admitted(9);
     for (let count = 10; count <= 12; count++) { finishTurn(); await admitted(count); }
     assert.match(sends[11].prompt, /FLOW_UI:gsa:gsa-ui-7:report/);
@@ -634,6 +694,8 @@ try {
     assert.equal(sends.length, 12, 'Pause on the final report must not dispatch a loop iteration');
     assert.equal(starts.length, 7);
     assert.equal(await page.locator('#wf-stop').isEnabled(), true, 'The waiting loop remains cancellable');
+    const bar = await page.locator('.wf-top').evaluate(node => [...node.children].filter(n => n.offsetWidth && n.textContent.trim()).map(n => Math.round(n.getBoundingClientRect().top + n.getBoundingClientRect().height / 2)));
+    assert.equal(new Set(bar).size, 1, `The top bar stays on one line at 600px: ${bar}`);
     await capture('gsa-loop-paused-final-report');
     await page.locator('#wf-play').click();
     await admitted(13);
@@ -673,8 +735,9 @@ try {
       await darkPage.locator('#wf-target').fill(targetUrl);
       assert.equal(await darkPage.locator('#wf-mission').inputValue(), 'Map the public architecture from recorded captures.');
       assert.equal(await darkPage.locator('#wf-target').inputValue(), targetUrl);
+      await startIsOnScreen(darkPage);
       await darkPage.screenshot({ path: path.join(dir, `${String(shot++).padStart(2, '0')}-rsa-dark-setup.png`), fullPage: true });
-      await darkPage.locator('#wf-play').click();
+      await darkPage.locator('#wf-start').click();
       await admitted(14);
       await darkPage.locator('#wf-wait').waitFor({ state: 'visible' });
       await darkPage.locator('#wf-wait').scrollIntoViewIfNeeded();

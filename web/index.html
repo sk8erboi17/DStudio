@@ -8697,262 +8697,221 @@
     .followup-queue__action { display: inline-grid; place-items: center; margin-block: 0; min-width: 28px; height: 28px; padding: 0 6px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font: 12px/1 var(--font); cursor: pointer; transition: background .15s, color .15s; }
     .followup-queue__action:hover { background: var(--surface-3); color: var(--text); }
     .followup-queue__action:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-    /* Native GSA/RSA workspace; the surface is a view of persisted runtime results. */
+    /* Native GSA/RSA workspace; the surface is a view of persisted runtime results.
+     * data-view="setup" is one form column; data-view="run" puts the phases,
+     * files and details of a run beside the phase that is selected. */
     body.workflow-open .stage, body.workflow-open .chat > .composer { display: none; }
     #workflow-surface {
-      --wf-bg: #1e222a; --wf-ink: #e8ebf1; --wf-secondary: #bfc6d1; --wf-muted: #99a1ae;
-      --wf-panel: #181b22; --wf-inset: #12151a; --wf-line: #2c323d; --wf-line-strong: #3a4250;
-      --wf-blue: #8aaff8; --wf-blue-soft: #202d46; --wf-green: #80d5a1; --wf-green-soft: #1b3327;
-      --wf-amber: #e9bf74; --wf-amber-soft: #382e1e; --wf-danger: #ed9a96; --wf-danger-soft: #382423;
+      --wf-ok: #6fcf97; --wf-warn: #e0b060; --wf-bad: #ed9a96;
       position: relative; grid-row: 2 / -1; min-width: 0; min-height: 0; overflow: auto;
-      background: var(--wf-bg); color: var(--wf-ink); border-top: 1px solid var(--wf-line);
-      font: 400 15px/1.5 system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-      text-align: left; overflow-wrap: anywhere; -webkit-font-smoothing: antialiased;
+      background: var(--bg); color: var(--text); border-top: 1px solid var(--border);
+      font: 400 14px/1.5 var(--font); text-align: left; overflow-wrap: anywhere;
       container: workflow / inline-size; outline: none;
     }
-    :root[data-theme="light"] #workflow-surface {
-      --wf-bg: #ffffff; --wf-ink: #18181b; --wf-secondary: #52525b; --wf-muted: #71717a;
-      --wf-panel: #f5f5f6; --wf-inset: #f0f0f2; --wf-line: #e4e4e7; --wf-line-strong: #d4d4d8;
-      --wf-blue: #1d4ed8; --wf-blue-soft: #edf3ff; --wf-green: #16803d; --wf-green-soft: #edf8f0;
-      --wf-amber: #9a650d; --wf-amber-soft: #fff7e7; --wf-danger: #b42318; --wf-danger-soft: #fff0ee;
-    }
+    :root[data-theme="light"] #workflow-surface { --wf-ok: #15803d; --wf-warn: #92580a; --wf-bad: #b42318; }
     #workflow-surface[hidden], #workflow-surface [hidden] { display: none !important; }
     #workflow-surface *, #workflow-surface *::before, #workflow-surface *::after { box-sizing: border-box; }
     #workflow-surface button, #workflow-surface input, #workflow-surface textarea, #workflow-surface select { font-family: inherit; }
     #workflow-surface button { cursor: pointer; }
     #workflow-surface button:disabled { opacity: .5; cursor: default; }
-    #workflow-surface button:focus-visible, #workflow-surface input:focus-visible, #workflow-surface textarea:focus-visible, #workflow-surface select:focus-visible, #workflow-surface a:focus-visible { outline: 2px solid var(--wf-blue); outline-offset: 3px; }
-    #workflow-surface a { color: var(--wf-blue); }
-    #workflow-surface a:hover { color: var(--wf-ink); }
-    #workflow-surface .wf-top { display: flex; align-items: center; gap: 12px; min-height: 43px; padding: 7px clamp(16px, 3cqi, 32px); border-bottom: 1px solid var(--wf-line); }
-    #workflow-surface .wf-back { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 8px 0 0; background: none; border: 0; color: var(--wf-secondary); font-size: 12.5px; }
-    #workflow-surface .wf-back:hover { color: var(--wf-ink); }
-    #workflow-surface .wf-top-note { margin-left: auto; font-size: 11.5px; color: var(--wf-muted); }
-    #workflow-surface .wf-header { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 18px 40px; padding: 24px clamp(16px, 3cqi, 32px) 22px; }
-    #workflow-surface .wf-intro { flex: 1 1 360px; min-width: 0; }
-    #workflow-surface .wf-mode-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-bottom: 14px; }
-    #workflow-surface .wf-modes { display: inline-flex; gap: 2px; padding: 3px; border-radius: 9px; border: 1px solid var(--wf-line); background: var(--wf-inset); }
-    #workflow-surface .wf-modes button { display: inline-flex; align-items: center; min-height: 30px; padding: 0 14px; border: 1px solid transparent; border-radius: 7px; background: none; color: var(--wf-muted); font-size: 13px; font-weight: 600; letter-spacing: .05em; }
-    #workflow-surface .wf-modes button[aria-selected="true"] { border-color: var(--wf-line); background: var(--wf-bg); color: var(--wf-ink); box-shadow: 0 1px 3px #0000000d; }
-    #workflow-surface .wf-eyebrow { font-size: 12px; letter-spacing: .07em; text-transform: uppercase; color: var(--wf-muted); }
-    #workflow-surface h1 { margin: 0 0 8px; font: 400 clamp(27px, 3cqi, 34px)/1.18 Georgia, 'Times New Roman', serif; text-wrap: balance; }
-    #workflow-surface .wf-mission-summary { margin: 0; max-width: 68ch; font-size: 16px; color: var(--wf-secondary); text-wrap: pretty; }
-    #workflow-surface .wf-metadata { margin: 0; display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(100px, 1fr) minmax(124px, auto); align-items: start; gap: 12px; width: min(100%, 600px); }
-    #workflow-surface .wf-metadata > div { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
-    #workflow-surface .wf-metadata dt { font-size: 12px; line-height: 1.5; color: var(--wf-muted); }
-    #workflow-surface .wf-metadata dd { margin: 0; min-width: 0; width: 100%; min-height: 42px; padding: 9px 12px; border: 1px solid var(--wf-line); border-radius: 8px; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; white-space: normal; }
-    #workflow-surface .wf-setup { margin: 0 clamp(16px, 3cqi, 32px) 24px; padding: 22px 24px 0; border: 1px solid var(--wf-line); border-radius: 12px; background: var(--wf-panel); }
-    #workflow-surface .wf-setup-heading { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; }
-    #workflow-surface .wf-setup-icon { display: grid; place-items: center; flex: none; width: 36px; height: 36px; border: 1px solid color-mix(in srgb, var(--wf-blue) 25%, var(--wf-line)); border-radius: 10px; background: var(--wf-blue-soft); color: var(--wf-blue); }
-    #workflow-surface .wf-setup-title { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.4; }
-    #workflow-surface .wf-setup-description { margin: 3px 0 0; font-size: 13px; color: var(--wf-muted); }
-    #workflow-surface .wf-fields { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 18px 24px; }
-    #workflow-surface .wf-field { display: grid; align-content: start; gap: 8px; min-width: 0; font-size: 13px; color: var(--wf-secondary); }
-    #workflow-surface .wf-field-label { display: flex; align-items: center; gap: 8px; font-weight: 500; }
-    #workflow-surface .wf-field-label svg { flex: none; color: var(--wf-muted); }
-    #workflow-surface .wf-field--mission { grid-row: span 2; }
-    #workflow-surface .wf-field input, #workflow-surface .wf-field textarea, #workflow-surface .wf-field select { display: block; width: 100%; min-height: 44px; border: 1px solid var(--wf-line-strong); border-radius: 8px; padding: 10px 12px; background: var(--wf-bg); color: var(--wf-ink); font-size: 14px; line-height: 1.5; }
-    #workflow-surface .wf-field input:focus, #workflow-surface .wf-field textarea:focus, #workflow-surface .wf-field select:focus { border-color: var(--wf-blue); }
-    #workflow-surface .wf-field textarea { min-height: 142px; resize: vertical; }
-    #workflow-surface .wf-field-hint { font-size: 12px; font-weight: 400; color: var(--wf-muted); }
-    #workflow-surface .wf-select { position: relative; display: block; min-width: 0; }
-    #workflow-surface .wf-select select { appearance: none; -webkit-appearance: none; padding-right: 36px; }
-    #workflow-surface .wf-select > svg { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); color: var(--wf-muted); pointer-events: none; }
-    #workflow-surface .wf-field input::placeholder, #workflow-surface .wf-field textarea::placeholder { color: var(--wf-muted); opacity: 1; }
-    #workflow-surface .wf-setup-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; margin-top: 22px; padding: 16px 0; border-top: 1px solid var(--wf-line); }
-    #workflow-surface .wf-authorized { display: flex; align-items: flex-start; gap: 10px; max-width: 60ch; font-size: 13px; color: var(--wf-secondary); cursor: pointer; }
-    #workflow-surface .wf-authorized input { flex: none; width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--wf-blue); }
-    #workflow-surface .wf-authorized strong { display: block; font-size: 13px; font-weight: 500; color: var(--wf-ink); }
-    #workflow-surface .wf-authorized small { display: block; margin-top: 2px; font-size: 12px; color: var(--wf-muted); }
-    #workflow-surface .wf-setup-note { margin: 0; max-width: 40ch; font-size: 12px; color: var(--wf-muted); }
-    #workflow-surface .wf-error { margin: 0 clamp(16px, 3cqi, 32px) 16px; padding: 11px 14px; border: 1px solid color-mix(in srgb, var(--wf-danger) 35%, var(--wf-line)); border-radius: 8px; background: var(--wf-danger-soft); color: var(--wf-danger); font-size: 14px; }
-    #workflow-surface .wf-run { margin: 0 clamp(16px, 3cqi, 32px); border: 1px solid var(--wf-line); border-radius: 12px; background: var(--wf-panel); }
-    #workflow-surface .wf-run-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; padding: 12px 14px 12px 16px; border-bottom: 1px solid var(--wf-line); }
-    #workflow-surface .wf-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; }
-    #workflow-surface .wf-status-dot { position: relative; flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--wf-muted); }
-    #workflow-surface .wf-status[data-state="running"] .wf-status-dot, #workflow-surface .wf-status[data-state="active"] .wf-status-dot { background: var(--wf-blue); }
-    #workflow-surface .wf-status[data-state="completed"] .wf-status-dot, #workflow-surface .wf-status[data-state="complete"] .wf-status-dot { background: var(--wf-green); }
-    #workflow-surface .wf-status[data-state="paused"] .wf-status-dot, #workflow-surface .wf-status[data-state="stopped"] .wf-status-dot, #workflow-surface .wf-status[data-state="incomplete"] .wf-status-dot { background: var(--wf-amber); }
-    #workflow-surface .wf-status[data-state="failed"] .wf-status-dot { background: var(--wf-danger); }
-    #workflow-surface .wf-status strong { font-weight: 600; font-size: 16px; }
-    #workflow-surface .wf-status-meta { font-size: 13.5px; color: var(--wf-secondary); font-variant-numeric: tabular-nums; }
-    #workflow-surface .wf-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    #workflow-surface .wf-btn, #workflow-surface .wf-iteration select { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 0 12px; border-radius: 7px; border: 1px solid var(--wf-line); background: var(--wf-bg); color: var(--wf-ink); font-size: 14px; font-weight: 500; white-space: nowrap; }
-    #workflow-surface .wf-btn:hover:not(:disabled) { border-color: var(--wf-line-strong); background: color-mix(in srgb, var(--wf-panel) 50%, var(--wf-bg)); }
-    #workflow-surface .wf-btn--primary { background: var(--wf-blue); color: var(--wf-bg); border-color: var(--wf-blue); font-weight: 600; padding-right: 14px; }
-    #workflow-surface .wf-btn--primary:hover:not(:disabled) { border-color: var(--wf-blue); background: var(--wf-blue); filter: brightness(1.07); }
-    #workflow-surface .wf-btn--primary[aria-pressed="true"] { background: var(--wf-blue-soft); color: var(--wf-blue); border-color: color-mix(in srgb, var(--wf-blue) 38%, var(--wf-line)); }
-    #workflow-surface .wf-btn--stop { color: var(--wf-secondary); }
-    #workflow-surface .wf-loop { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 11px; border: 1px solid var(--wf-line); border-radius: 7px; background: var(--wf-bg); font-size: 14px; cursor: pointer; }
-    #workflow-surface .wf-loop input { width: 15px; height: 15px; margin: 0; accent-color: var(--wf-blue); }
-    #workflow-surface .wf-iteration { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
-    #workflow-surface .wf-iteration .wf-btn { flex: none; width: 36px; padding: 0; }
+    #workflow-surface :is(button, input, textarea, select, summary, a):focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+    #workflow-surface code { font: 400 12px/18px var(--font-mono); }
+
+    #workflow-surface .wf-top { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-height: 49px; padding: 8px clamp(14px, 3cqi, 28px); border-bottom: 1px solid var(--border); background: var(--bg); }
+    #workflow-surface .wf-top-space { flex: 1; }
+    #workflow-surface .wf-quiet { display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 0 10px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-size: 13px; white-space: nowrap; transition: background .15s, color .15s; }
+    #workflow-surface .wf-quiet:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+    #workflow-surface .wf-back { margin-left: -10px; }
+    #workflow-surface .wf-modes { display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px; background: var(--surface-2); }
+    #workflow-surface .wf-modes button { min-height: 28px; padding: 0 14px; border: 0; border-radius: 7px; background: none; color: var(--muted); font-size: 12.5px; font-weight: 600; }
+    #workflow-surface .wf-modes button:hover { color: var(--text); }
+    #workflow-surface .wf-modes button[aria-selected="true"] { background: var(--bg); color: var(--text); box-shadow: 0 1px 2px #00000026; }
+    #workflow-surface .wf-loop { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; color: var(--muted); font-size: 13px; cursor: pointer; }
+    #workflow-surface .wf-loop input { position: relative; flex: none; width: 30px; height: 18px; margin: 0; border-radius: 9px; background: var(--surface-3); appearance: none; -webkit-appearance: none; cursor: pointer; transition: background .15s; }
+    #workflow-surface .wf-loop input::before { content: ''; position: absolute; left: 2px; top: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px #0000004d; transition: transform .15s; }
+    #workflow-surface .wf-loop input:checked { background: var(--accent); }
+    #workflow-surface .wf-loop input:checked::before { transform: translateX(12px); }
+    #workflow-surface .wf-iteration { display: inline-flex; align-items: center; gap: 1px; min-width: 0; }
+    #workflow-surface .wf-iteration .wf-quiet { width: 28px; padding: 0; justify-content: center; }
     #workflow-surface .wf-iteration-picker { position: relative; display: inline-grid; min-width: 0; }
-    #workflow-surface .wf-iteration-size { visibility: hidden; min-height: 36px; padding: 0 38px 0 12px; border: 1px solid transparent; font-size: 14px; font-weight: 500; line-height: 34px; white-space: nowrap; }
-    #workflow-surface .wf-iteration select { position: absolute; inset: 0; width: 100%; max-width: none; padding: 0 36px 0 12px; appearance: none; -webkit-appearance: none; line-height: 1.5; }
-    #workflow-surface .wf-iteration-picker > svg { position: absolute; right: 12px; top: 50%; transform: translateY(-50%); color: var(--wf-muted); pointer-events: none; }
-    #workflow-surface .wf-control-divider { width: 1px; height: 22px; margin: 0 4px; background: var(--wf-line-strong); }
-    #workflow-surface .wf-map { padding: 22px 18px 16px; }
-    #workflow-surface .wf-steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); column-gap: 40px; row-gap: 30px; }
+    #workflow-surface .wf-iteration-size { visibility: hidden; height: 32px; padding: 0 28px 0 8px; font-size: 13px; line-height: 32px; white-space: nowrap; }
+    #workflow-surface .wf-iteration select { position: absolute; inset: 0; width: 100%; height: 100%; padding: 0 28px 0 8px; border: 0; border-radius: 8px; background: none; color: var(--text); font-size: 13px; appearance: none; -webkit-appearance: none; cursor: pointer; }
+    #workflow-surface .wf-iteration select:hover { background: var(--surface-2); }
+    #workflow-surface :is(.wf-iteration-picker, .wf-select) > svg { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+
+    #workflow-surface .wf-page { max-width: 1240px; margin: 0 auto; padding: 28px clamp(14px, 3cqi, 28px) 56px; }
+    #workflow-surface[data-view="setup"] .wf-page { max-width: 760px; padding-top: clamp(28px, 6cqi, 60px); }
+    #workflow-surface .wf-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 16px 32px; margin-bottom: 24px; }
+    #workflow-surface .wf-head-copy { flex: 1 1 320px; min-width: 0; }
+    #workflow-surface h1 { font: 600 20px/1.35 var(--font); text-wrap: pretty; }
+    #workflow-surface[data-view="run"] h1 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+    #workflow-surface[data-view="setup"] h1 { font: 400 30px/1.2 Georgia, 'Times New Roman', serif; }
+    #workflow-surface .wf-lead { margin-top: 8px; color: var(--muted); font-size: 14.5px; text-wrap: pretty; }
+    #workflow-surface .wf-status { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-top: 8px; color: var(--muted); font-size: 13px; }
+    #workflow-surface .wf-status-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
+    #workflow-surface .wf-status strong { color: var(--text); font-weight: 500; }
+    #workflow-surface .wf-status:is([data-state="running"], [data-state="saving"], [data-state="preparing"], [data-state="loading"]) .wf-status-dot { background: var(--accent-2); }
+    #workflow-surface .wf-status[data-state="complete"] .wf-status-dot { background: var(--wf-ok); }
+    #workflow-surface .wf-status:is([data-state="paused"], [data-state="stopping"], [data-state="stopped"], [data-state="incomplete"], [data-state="unavailable"]) .wf-status-dot { background: var(--wf-warn); }
+    #workflow-surface .wf-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    #workflow-surface .wf-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 36px; padding: 0 14px; border: 1px solid var(--border-2); border-radius: 9px; background: none; color: var(--text); font-size: 13.5px; font-weight: 500; white-space: nowrap; transition: background .15s, border-color .15s; }
+    #workflow-surface .wf-btn:hover:not(:disabled) { background: var(--surface-2); }
+    #workflow-surface .wf-btn--primary { border-color: var(--accent); background: var(--accent); color: #fff; }
+    #workflow-surface .wf-btn--primary:hover:not(:disabled) { background: var(--accent); filter: brightness(1.1); }
+    #workflow-surface .wf-note, #workflow-surface .wf-error { margin-bottom: 24px; padding: 10px 14px; border-radius: 10px; background: var(--surface-2); color: var(--text-2); font-size: 13.5px; }
+    #workflow-surface .wf-error { background: color-mix(in srgb, var(--wf-bad) 13%, var(--bg)); color: var(--wf-bad); }
+
+    /* Starting an analysis: one card, like the prompt of a conversation. */
+    #workflow-surface .wf-setup { overflow: hidden; border: 1px solid var(--border-2); border-radius: 16px; background: var(--surface); }
+    #workflow-surface[data-view="setup"] :is(.wf-status, .wf-controls, .wf-info, .wf-details, .wf-preview) { display: none; }
+    #workflow-surface .wf-field { position: relative; display: grid; grid-template-columns: 132px minmax(0, 1fr); align-items: center; border-bottom: 1px solid var(--border); }
+    #workflow-surface .wf-field--mission { display: block; }
+    #workflow-surface .wf-field-label { display: flex; align-items: center; gap: 9px; padding-left: 18px; color: var(--muted); font-size: 13px; }
+    #workflow-surface .wf-field-label svg { flex: none; }
+    #workflow-surface .wf-field--mission .wf-field-label { padding-top: 14px; }
+    #workflow-surface .wf-field :is(input, textarea, select) { display: block; width: 100%; min-height: 48px; padding: 12px 18px 12px 8px; border: 0; border-radius: 0; background: none; color: var(--text); font-size: 14px; line-height: 1.6; outline: none; }
+    #workflow-surface .wf-field textarea { min-height: 104px; padding: 4px 18px 14px; font-size: 15px; resize: vertical; }
+    #workflow-surface .wf-field:has(:focus-visible) { box-shadow: inset 0 0 0 2px var(--accent-2); }
+    #workflow-surface .wf-field--mission:has(:focus-visible) { border-radius: 15px 15px 0 0; }
+    #workflow-surface .wf-field :is(input, textarea)::placeholder { color: var(--muted); opacity: 1; }
+    #workflow-surface .wf-choice { display: flex; align-items: center; gap: 4px 12px; min-width: 0; padding-right: 18px; }
+    #workflow-surface .wf-select { position: relative; display: block; flex: none; }
+    #workflow-surface .wf-select select { width: auto; padding-right: 28px; appearance: none; -webkit-appearance: none; cursor: pointer; }
+    #workflow-surface .wf-hint { color: var(--muted); font-size: 12.5px; text-wrap: pretty; }
+    #workflow-surface .wf-authorized { display: flex; align-items: flex-start; gap: 11px; padding: 13px 18px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--wf-warn) 9%, transparent); font-size: 13.5px; cursor: pointer; }
+    #workflow-surface .wf-authorized input { flex: none; width: 16px; height: 16px; margin: 2px 0 0; accent-color: var(--accent); }
+    #workflow-surface .wf-authorized small { display: block; color: var(--muted); font-size: 12.5px; }
+    #workflow-surface .wf-setup-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 12px 12px 12px 18px; }
+    #workflow-surface .wf-where { display: flex; align-items: center; gap: 9px; flex: 1 1 200px; min-width: 0; color: var(--muted); font-size: 13px; }
+    #workflow-surface .wf-where svg { flex: none; }
+    #workflow-surface .wf-where span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #workflow-surface .wf-where.is-blocked span { white-space: normal; }
+
+    /* The four phases: a column beside the run, a row under the form. */
+    #workflow-surface .wf-body { display: grid; grid-template: 'rail main' auto 'info main' 1fr / 248px minmax(0, 1fr); gap: 28px 40px; }
+    #workflow-surface .wf-rail { grid-area: rail; min-width: 0; }
+    #workflow-surface .wf-steps { list-style: none; display: grid; gap: 4px; }
     #workflow-surface .wf-steps > li { position: relative; min-width: 0; }
-    #workflow-surface .wf-steps > li:not(:last-child)::after { content: '›'; position: absolute; right: -27px; top: 50%; transform: translateY(-50%); color: var(--wf-line-strong); font-size: 25px; line-height: 1; pointer-events: none; }
-    #workflow-surface .wf-phase { position: relative; display: flex; align-items: center; gap: 12px; width: 100%; height: 100%; min-height: 80px; padding: 14px 14px 17px; border: 1px solid var(--wf-line); border-radius: 10px; background: var(--wf-bg); color: var(--wf-ink); font: inherit; text-align: left; transition: background-color .18s ease, border-color .18s ease; }
-    #workflow-surface .wf-phase:hover { border-color: var(--wf-line-strong); }
-    #workflow-surface .wf-phase[aria-pressed="true"] { border-color: color-mix(in srgb, var(--wf-blue) 55%, var(--wf-line)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--wf-blue) 12%, transparent); }
-    #workflow-surface .wf-phase[aria-current="step"], #workflow-surface .wf-phase[data-state="running"], #workflow-surface .wf-phase[data-state="active"] { background: var(--wf-blue-soft); border-color: color-mix(in srgb, var(--wf-blue) 55%, var(--wf-line)); }
-    #workflow-surface .wf-phase-circle { position: relative; flex: none; display: grid; place-items: center; width: 34px; height: 34px; border: 1px solid var(--wf-line-strong); border-radius: 50%; background: var(--wf-bg); color: var(--wf-muted); font-size: 13.5px; font-weight: 500; font-variant-numeric: tabular-nums; }
-    #workflow-surface .wf-phase[data-state="running"] .wf-phase-circle, #workflow-surface .wf-phase[data-state="active"] .wf-phase-circle { border-color: var(--wf-blue); color: var(--wf-blue); }
-    #workflow-surface .wf-phase[data-state="saved"] .wf-phase-circle, #workflow-surface .wf-phase[data-state="complete"] .wf-phase-circle { border-color: var(--wf-green); background: var(--wf-green-soft); color: var(--wf-green); }
-    #workflow-surface .wf-phase[data-state="failed"] .wf-phase-circle { border-color: var(--wf-danger); color: var(--wf-danger); }
-    #workflow-surface .wf-phase-copy { display: grid; gap: 1px; flex: 1 1 auto; min-width: 0; width: 100%; }
-    #workflow-surface .wf-phase-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-    #workflow-surface .wf-phase-name { font-size: 15.5px; font-weight: 500; line-height: 1.3; }
-    #workflow-surface .wf-phase-count { font-size: 12.5px; color: var(--wf-muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-    #workflow-surface .wf-phase-hint { font-size: 13px; color: var(--wf-secondary); }
-    #workflow-surface .wf-progress { position: absolute; left: 14px; right: 14px; bottom: 7px; height: 3px; border-radius: 2px; background: var(--wf-line); overflow: hidden; }
-    #workflow-surface .wf-progress > span { display: block; height: 100%; background: var(--wf-blue); }
-    #workflow-surface .wf-map-note { margin: 12px 0 0; text-align: center; font-size: 13px; color: var(--wf-secondary); text-wrap: balance; }
-    #workflow-surface .wf-context { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 10px 12px; padding: 13px 16px; border-top: 1px solid var(--wf-line); border-radius: 0 0 11px 11px; background: var(--wf-blue-soft); }
-    #workflow-surface .wf-context-icon { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 8px; background: var(--wf-bg); color: var(--wf-blue); }
-    #workflow-surface .wf-context p { flex: 1 1 240px; min-width: 0; margin: 0; padding-top: 3px; font-size: 14.5px; color: var(--wf-secondary); text-wrap: pretty; }
-    #workflow-surface .wf-context strong { font-weight: 600; color: var(--wf-ink); }
-    #workflow-surface .wf-context small { display: block; margin-top: 2px; font-size: 13.5px; }
-    #workflow-surface .wf-workspace { display: grid; grid-template-columns: minmax(0, 1fr) 360px; align-items: start; padding: 6px clamp(16px, 3cqi, 32px) 44px; }
-    #workflow-surface .wf-details { min-width: 0; padding: 24px 30px 0 0; }
-    #workflow-surface .wf-phase-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
-    #workflow-surface .wf-phase-top h2 { margin: 0; font-size: 21px; font-weight: 500; line-height: 1.3; }
-    #workflow-surface .wf-phase-number { margin-right: 8px; font-size: 14px; font-weight: 400; color: var(--wf-muted); font-variant-numeric: tabular-nums; }
-    #workflow-surface .wf-badge { padding: 4px 9px; border-radius: 6px; background: var(--wf-panel); color: var(--wf-muted); font-size: 13px; font-weight: 500; }
-    #workflow-surface .wf-badge[data-state="running"], #workflow-surface .wf-badge[data-state="active"], #workflow-surface .wf-badge[data-state="pending"] { background: var(--wf-blue-soft); color: var(--wf-blue); }
-    #workflow-surface .wf-badge[data-state="saved"], #workflow-surface .wf-badge[data-state="complete"], #workflow-surface .wf-badge[data-state="completed"], #workflow-surface .wf-badge[data-state="verified"] { background: var(--wf-green-soft); color: var(--wf-green); }
-    #workflow-surface .wf-badge[data-state="incomplete"], #workflow-surface .wf-badge[data-state="unknown"], #workflow-surface .wf-badge[data-state="stopped"] { background: var(--wf-amber-soft); color: var(--wf-amber); }
-    #workflow-surface .wf-phase-description { margin: 6px 0 0; font-size: 15px; color: var(--wf-secondary); text-wrap: pretty; }
-    #workflow-surface .wf-phase-output { margin: 6px 0 0; font-size: 13px; color: var(--wf-muted); }
-    #workflow-surface code { font: 400 13px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--wf-secondary); }
-    #workflow-surface .wf-tabs { display: flex; gap: 24px; margin: 20px 0 18px; border-bottom: 1px solid var(--wf-line); overflow-x: auto; overflow-y: hidden; }
-    #workflow-surface .wf-tabs button { flex: none; display: inline-flex; align-items: flex-end; min-height: 34px; margin-bottom: -1px; padding: 0 0 9px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--wf-muted); font-size: 14.5px; font-weight: 500; white-space: nowrap; }
-    #workflow-surface .wf-tabs button[aria-selected="true"] { border-bottom-color: var(--wf-blue); color: var(--wf-blue); }
-    #workflow-surface .wf-empty { margin: 4px 0 0; padding: 12px 13px; border: 1px dashed var(--wf-line-strong); border-radius: 8px; color: var(--wf-secondary); font-size: 14px; }
-    #workflow-surface .wf-await { position: relative; isolation: isolate; display: flex; align-items: center; gap: 20px; min-height: 144px; padding: 24px; border: 1px solid color-mix(in srgb, var(--wf-blue) 24%, var(--wf-line)); border-radius: 12px; background: var(--wf-panel); overflow: hidden; }
-    #workflow-surface .wf-await::before { content: ''; position: absolute; z-index: -1; inset: 0; background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--wf-blue) 7%, transparent), transparent); transform: translateX(-100%); animation: wf-signal-sweep 5s ease-in-out infinite; }
-    #workflow-surface .wf-await-visual { position: relative; display: grid; place-items: center; flex: none; width: 64px; height: 64px; color: var(--wf-blue); }
-    #workflow-surface .wf-await-spinner { position: absolute; inset: 0; border: 1px solid color-mix(in srgb, var(--wf-blue) 16%, transparent); border-top: 2px solid var(--wf-blue); border-right-color: color-mix(in srgb, var(--wf-blue) 50%, transparent); border-radius: 50%; animation: wf-signal-spin 1.6s linear infinite; }
-    #workflow-surface .wf-await-terminal { display: grid; place-items: center; width: 42px; height: 34px; border: 1px solid color-mix(in srgb, var(--wf-blue) 32%, var(--wf-line)); border-radius: 7px; background: var(--wf-bg); }
-    #workflow-surface .wf-await-copy { min-width: 0; flex: 1; }
-    #workflow-surface .wf-await-label { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 9px; color: var(--wf-muted); font: 400 11px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .06em; text-transform: uppercase; }
-    #workflow-surface .wf-await-signal { width: 5px; height: 5px; border-radius: 50%; background: var(--wf-blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--wf-blue) 10%, transparent); }
-    #workflow-surface .wf-await-phrase { display: block; min-height: 2.8em; max-width: 45ch; margin: 0; color: var(--wf-ink); font: 400 14px/1.4 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; text-wrap: pretty; }
-    #workflow-surface .wf-await-phrase::after { content: '▍'; margin-left: 5px; color: var(--wf-blue); animation: wf-signal-cursor 1.2s steps(2, jump-none) infinite; }
+    #workflow-surface .wf-steps > li:not(:last-child)::after { content: ''; position: absolute; left: 21px; top: 39px; bottom: -11px; width: 1px; background: var(--border-2); }
+    #workflow-surface .wf-phase { position: relative; display: flex; align-items: flex-start; gap: 12px; width: 100%; padding: 8px 10px; border: 0; border-radius: 10px; background: none; color: var(--text); text-align: left; transition: background .15s; }
+    #workflow-surface button.wf-phase:hover { background: color-mix(in srgb, var(--surface-2) 60%, transparent); }
+    #workflow-surface .wf-phase[aria-pressed="true"] { background: var(--surface-2); }
+    #workflow-surface .wf-phase-mark { position: relative; flex: none; display: grid; place-items: center; width: 23px; height: 23px; margin-top: 7px; border: 1px solid var(--border-2); border-radius: 50%; background: var(--bg); color: var(--muted); font-size: 11.5px; font-weight: 500; font-variant-numeric: tabular-nums; }
+    #workflow-surface .wf-phase[data-state="saved"] .wf-phase-mark { border-color: transparent; background: color-mix(in srgb, var(--wf-ok) 20%, var(--bg)); color: var(--wf-ok); }
+    #workflow-surface .wf-phase[data-state="incomplete"] .wf-phase-mark { border-color: transparent; background: color-mix(in srgb, var(--wf-warn) 20%, var(--bg)); color: var(--wf-warn); }
+    #workflow-surface .wf-phase:is([data-state="running"], [data-state="saving"]) .wf-phase-mark { border-color: color-mix(in srgb, var(--accent-2) 30%, var(--bg)); border-top-color: var(--accent-2); color: transparent; animation: spin 1s linear infinite; }
+    #workflow-surface .wf-phase-copy { display: grid; min-width: 0; }
+    #workflow-surface .wf-phase-name { font-size: 14px; font-weight: 500; line-height: 20px; }
+    #workflow-surface .wf-phase-hint { color: var(--muted); font-size: 12.5px; line-height: 18px; }
+    #workflow-surface[data-view="setup"] .wf-body { display: block; margin-top: 36px; }
+    #workflow-surface[data-view="setup"] .wf-steps { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; }
+    #workflow-surface[data-view="setup"] .wf-steps > li:not(:last-child)::after { left: 32px; right: -12px; top: 11px; bottom: auto; width: auto; height: 1px; }
+    #workflow-surface[data-view="setup"] .wf-phase { display: grid; gap: 10px; padding: 0; }
+    #workflow-surface[data-view="setup"] .wf-phase-mark { margin: 0; }
+
+    #workflow-surface .wf-info { grid-area: info; display: grid; gap: 24px; align-content: start; min-width: 0; padding-top: 24px; border-top: 1px solid var(--border); }
+    #workflow-surface .wf-info h2 { font-size: 13px; font-weight: 600; line-height: 28px; }
+    #workflow-surface .wf-info-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+    #workflow-surface .wf-icon { display: grid; place-items: center; width: 28px; height: 28px; border: 0; border-radius: 7px; background: none; color: var(--muted); transition: background .15s, color .15s; }
+    #workflow-surface .wf-icon:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+    #workflow-surface .wf-artifacts { display: grid; gap: 1px; max-height: 330px; margin: 0 -8px; overflow: hidden auto; overscroll-behavior: contain; }
+    #workflow-surface .wf-artifacts .wf-empty { padding: 4px 8px; text-align: left; }
+    #workflow-surface .wf-artifact { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: none; color: var(--text-2); font-size: 13px; text-align: left; }
+    #workflow-surface .wf-artifact:focus-visible { outline-offset: -2px; }
+    #workflow-surface .wf-artifact:hover { background: color-mix(in srgb, var(--surface-2) 60%, transparent); color: var(--text); }
+    #workflow-surface .wf-artifact[aria-pressed="true"] { background: var(--surface-2); color: var(--text); }
+    #workflow-surface .wf-artifact svg { flex: none; color: var(--muted); }
+    #workflow-surface .wf-artifact-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #workflow-surface .wf-metadata { display: grid; gap: 12px; margin-top: 4px; }
+    #workflow-surface .wf-metadata dt { color: var(--muted); font-size: 12px; line-height: 18px; }
+    #workflow-surface .wf-metadata dd { color: var(--text-2); font-size: 13px; line-height: 19px; }
+
+    #workflow-surface :is(.wf-details, .wf-preview) { grid-area: main; min-width: 0; }
+    #workflow-surface .wf-phase-top { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 36px; }
+    #workflow-surface .wf-phase-top h2 { font-size: 17px; font-weight: 600; line-height: 1.4; }
+    #workflow-surface .wf-phase-top .wf-quiet { margin-left: auto; }
+    #workflow-surface .wf-badge { padding: 1px 8px; border-radius: 6px; background: var(--surface-2); color: var(--muted); font-size: 12px; font-weight: 500; line-height: 20px; white-space: nowrap; }
+    #workflow-surface .wf-badge:is([data-state="running"], [data-state="saving"]) { background: color-mix(in srgb, var(--accent-2) 16%, var(--bg)); color: var(--accent-2); }
+    #workflow-surface .wf-badge:is([data-state="saved"], [data-state="verified"]) { background: color-mix(in srgb, var(--wf-ok) 15%, var(--bg)); color: var(--wf-ok); }
+    #workflow-surface .wf-badge:is([data-state="incomplete"], [data-state="medium"], [data-state="unknown"], [data-state="inferred"]) { background: color-mix(in srgb, var(--wf-warn) 15%, var(--bg)); color: var(--wf-warn); }
+    #workflow-surface .wf-badge:is([data-state="high"], [data-state="critical"]) { background: color-mix(in srgb, var(--wf-bad) 15%, var(--bg)); color: var(--wf-bad); }
+    #workflow-surface .wf-phase-description { color: var(--muted); font-size: 13.5px; text-wrap: pretty; }
+    #workflow-surface .wf-tabs { display: flex; gap: 22px; margin: 14px 0 8px; border-bottom: 1px solid var(--border); overflow: auto hidden; scrollbar-width: none; }
+    #workflow-surface .wf-tabs button { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 38px; border: 0; border-bottom: 2px solid transparent; background: none; color: var(--muted); font-size: 13.5px; font-weight: 500; white-space: nowrap; }
+    #workflow-surface .wf-tabs button:focus-visible { outline-offset: -2px; }
+    #workflow-surface .wf-tabs button:hover { color: var(--text); }
+    #workflow-surface .wf-tabs button[aria-selected="true"] { border-bottom-color: var(--accent-2); color: var(--text); }
+    #workflow-surface .wf-tab-count { color: var(--muted); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
+    #workflow-surface .wf-empty { padding: 36px 16px; color: var(--muted); font-size: 13.5px; text-align: center; text-wrap: balance; }
+    #workflow-surface .wf-await { display: flex; align-items: center; gap: 14px; padding: 18px 4px; }
+    #workflow-surface .wf-await-spinner { flex: none; width: 20px; height: 20px; border: 2px solid color-mix(in srgb, var(--accent-2) 22%, transparent); border-top-color: var(--accent-2); border-radius: 50%; animation: spin 1s linear infinite; }
+    #workflow-surface .wf-await-status { display: block; color: var(--text); font-size: 14px; }
+    #workflow-surface .wf-await-phrase { display: block; color: var(--muted); font-size: 13px; }
     #workflow-surface .wf-await[data-beat="0"] .wf-await-phrase { animation: wf-phrase-enter .4s ease-out; }
     #workflow-surface .wf-await[data-beat="1"] .wf-await-phrase { animation: wf-phrase-enter-alt .4s ease-out; }
-    #workflow-surface .wf-await-status { display: block; margin-top: 8px; color: var(--wf-muted); font-size: 12px; }
-    @keyframes wf-signal-spin { to { transform: rotate(360deg); } }
-    @keyframes wf-signal-sweep { 60%, 100% { transform: translateX(100%); } }
-    @keyframes wf-signal-cursor { to { opacity: .2; } }
-    @keyframes wf-phrase-enter { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
-    @keyframes wf-phrase-enter-alt { from { opacity: 0; transform: translateY(5px); } to { opacity: 1; transform: translateY(0); } }
-    #workflow-surface .wf-events { list-style: none; margin: 0; padding: 0; display: grid; }
-    #workflow-surface .wf-event { position: relative; min-width: 0; padding: 0 0 20px 36px; }
-    #workflow-surface .wf-event:not(:last-child)::after { content: ''; position: absolute; left: 11px; top: 28px; bottom: 4px; width: 1px; background: var(--wf-line); }
-    #workflow-surface .wf-event-icon { position: absolute; left: 0; top: 1px; display: grid; place-items: center; width: 23px; height: 23px; border-radius: 50%; background: var(--wf-panel); color: var(--wf-muted); }
-    #workflow-surface .wf-event[data-state="running"] .wf-event-icon { background: var(--wf-blue-soft); color: var(--wf-blue); }
-    #workflow-surface .wf-event[data-state="completed"] .wf-event-icon, #workflow-surface .wf-event[data-state="saved"] .wf-event-icon { background: var(--wf-green-soft); color: var(--wf-green); }
-    #workflow-surface .wf-event-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; }
-    #workflow-surface .wf-event-heading strong { font-size: 15px; font-weight: 500; line-height: 1.45; }
-    #workflow-surface .wf-event time, #workflow-surface .wf-event-time { font-size: 13px; color: var(--wf-muted); font-variant-numeric: tabular-nums; }
-    #workflow-surface .wf-event p { margin: 3px 0 0; font-size: 14.5px; color: var(--wf-secondary); text-wrap: pretty; }
-    #workflow-surface .wf-event details { margin-top: 4px; }
-    #workflow-surface .wf-event summary { min-height: 28px; color: var(--wf-secondary); font-size: 13.5px; cursor: pointer; }
-    #workflow-surface .wf-event summary:hover { color: var(--wf-ink); }
-    #workflow-surface pre { margin: 10px 0 0; padding: 14px 16px; border-radius: 8px; background: var(--wf-panel); font: 400 13px/1.7 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--wf-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
-    #workflow-surface .wf-findings { display: grid; }
-    #workflow-surface .wf-finding { display: grid; grid-template-columns: 20px minmax(0, 1fr); gap: 10px; padding: 13px 0; border-bottom: 1px solid var(--wf-line); }
-    #workflow-surface .wf-finding strong { display: block; margin-bottom: 3px; font-size: 15.5px; font-weight: 500; }
-    #workflow-surface .wf-finding p { margin: 0; font-size: 14.5px; color: var(--wf-secondary); text-wrap: pretty; }
-    #workflow-surface .wf-output-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
-    #workflow-surface .wf-ledger { min-width: 0; margin-top: 24px; padding: 0 0 0 26px; border-left: 1px solid var(--wf-line); display: grid; grid-template-columns: minmax(0, 1fr); gap: 26px 28px; align-content: start; }
-    #workflow-surface .wf-ledger-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
-    #workflow-surface .wf-ledger-action { min-height: 28px; padding: 0 3px; border: 0; background: none; color: var(--wf-blue); font-size: 12.5px; }
-    #workflow-surface .wf-ledger-action:hover { color: var(--wf-ink); }
-    #workflow-surface .wf-open-ide { margin-top: 9px; }
-    #workflow-surface .wf-ledger h3 { margin: 0 0 8px; font-size: 14px; font-weight: 600; }
-    #workflow-surface .wf-ledger .wf-empty { margin: 0; padding: 0; border: 0; font-size: 13.5px; color: var(--wf-muted); }
-    #workflow-surface .wf-artifacts { display: grid; gap: 2px; }
-    #workflow-surface .wf-artifact { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 9px; width: 100%; min-height: 36px; padding: 6px 9px; border: 0; border-radius: 7px; background: none; color: inherit; font-size: 14px; text-align: left; }
-    #workflow-surface .wf-artifact:hover { background: var(--wf-panel); }
-    #workflow-surface .wf-artifact[aria-pressed="true"] { background: var(--wf-blue-soft); }
-    #workflow-surface .wf-artifact-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    #workflow-surface .wf-artifact-status { font-size: 13px; color: var(--wf-muted); }
-    #workflow-surface .wf-artifact-status[data-state="saved"] { color: var(--wf-green); }
-    #workflow-surface .wf-evidence { display: grid; gap: 12px; }
-    #workflow-surface .wf-evidence-item { display: grid; gap: 2px; min-width: 0; font-size: 14px; }
-    #workflow-surface .wf-evidence-item strong { font-weight: 600; color: var(--wf-secondary); font-variant-numeric: tabular-nums; }
-    #workflow-surface .wf-evidence-item code { font-size: 12.5px; line-height: 1.5; color: var(--wf-muted); }
-    #workflow-surface .wf-evidence-state { font-size: 12px; font-weight: 600; letter-spacing: .05em; color: var(--wf-muted); }
-    #workflow-surface .wf-evidence-state[data-state="verified"] { color: var(--wf-green); }
-    #workflow-surface .wf-evidence-state[data-state="unknown"] { color: var(--wf-amber); }
-    #workflow-surface .wf-preview { grid-column: 1 / -1; min-width: 0; padding-top: 16px; border-top: 1px solid var(--wf-line); }
-    #workflow-surface .wf-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 36px; padding: 0; border: 0; background: none; color: inherit; text-align: left; }
-    #workflow-surface .wf-preview-label { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 9px; min-width: 0; }
-    #workflow-surface .wf-preview-label strong { font-size: 14px; font-weight: 600; }
-    #workflow-surface .wf-preview-state { font-size: 13px; color: var(--wf-muted); }
-    #workflow-surface .wf-preview-head svg { flex: none; transition: transform .15s ease; }
-    #workflow-surface .wf-preview-head[aria-expanded="false"] svg { transform: rotate(-90deg); }
-    #workflow-surface .wf-preview pre { margin: 8px 0 0; padding: 12px 14px; }
-    #workflow-surface .wf-preview-note { margin: 2px 0 0; font-size: 13.5px; color: var(--wf-muted); }
-    @container workflow (min-width: 1360px) { #workflow-surface .wf-workspace { grid-template-columns: minmax(0, 1fr) 400px; } }
-    @container workflow (max-width: 963px) {
-      #workflow-surface .wf-workspace { grid-template-columns: minmax(0, 1fr); }
-      #workflow-surface .wf-details { padding-right: 0; }
-      #workflow-surface .wf-ledger { margin-top: 30px; padding: 24px 0 0; border-left: 0; border-top: 1px solid var(--wf-line); grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    @keyframes wf-phrase-enter { from { opacity: 0; } to { opacity: 1; } }
+    @keyframes wf-phrase-enter-alt { from { opacity: 0; } to { opacity: 1; } }
+
+    #workflow-surface .wf-events { list-style: none; display: grid; gap: 1px; margin: 0 -8px; }
+    #workflow-surface .wf-event summary { display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 8px; border-radius: 8px; list-style: none; cursor: pointer; }
+    #workflow-surface .wf-event summary::-webkit-details-marker { display: none; }
+    #workflow-surface .wf-event summary:hover { background: color-mix(in srgb, var(--surface-2) 60%, transparent); }
+    #workflow-surface .wf-event summary:focus-visible { outline-offset: -2px; }
+    #workflow-surface .wf-event-icon { flex: none; display: grid; place-items: center; width: 16px; height: 16px; color: var(--muted); }
+    #workflow-surface .wf-event[data-state="saved"] .wf-event-icon { color: var(--wf-ok); }
+    #workflow-surface .wf-event[data-state="incomplete"] :is(.wf-event-icon, .wf-event-time) { color: var(--wf-warn); }
+    #workflow-surface .wf-event[data-state="running"] .wf-event-icon::before { content: ''; width: 12px; height: 12px; border: 1.5px solid color-mix(in srgb, var(--accent-2) 25%, transparent); border-top-color: var(--accent-2); border-radius: 50%; animation: spin 1s linear infinite; }
+    #workflow-surface .wf-event-name { flex: none; max-width: 45%; font-weight: 500; }
+    #workflow-surface .wf-event-arg { flex: 1; min-width: 0; overflow: hidden; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+    #workflow-surface .wf-event[data-tool] .wf-event-arg { font: 400 12.5px/18px var(--font-mono); }
+    #workflow-surface .wf-event-time { flex: none; color: var(--muted); font-size: 12px; }
+    #workflow-surface .wf-event-body { display: grid; gap: 8px; padding: 4px 8px 14px 34px; }
+    #workflow-surface .wf-event-body h4 { margin-bottom: 4px; color: var(--muted); font-size: 12px; font-weight: 500; }
+    #workflow-surface pre { max-height: 420px; padding: 12px 14px; overflow: auto; border-radius: 10px; background: var(--surface); color: var(--text-2); font: 400 12.5px/1.65 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+    #workflow-surface .wf-rows { list-style: none; display: grid; }
+    #workflow-surface .wf-row { display: grid; gap: 4px; padding: 14px 0; border-bottom: 1px solid var(--border); }
+    #workflow-surface .wf-row:last-child { border-bottom: 0; }
+    #workflow-surface .wf-row-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+    #workflow-surface .wf-row-top strong { min-width: 0; font-size: 14px; font-weight: 500; }
+    #workflow-surface .wf-row p { color: var(--text-2); font-size: 13.5px; text-wrap: pretty; }
+    #workflow-surface .wf-refs { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--muted); font-size: 12.5px; }
+    #workflow-surface .wf-group { margin: 18px 0 2px; color: var(--muted); font-size: 12.5px; font-weight: 500; }
+    #workflow-surface .wf-output-head { display: flex; align-items: center; gap: 8px; padding: 10px 0 12px; color: var(--muted); font-size: 12.5px; }
+    #workflow-surface .wf-output .md { max-width: 74ch; }
+    #workflow-surface .wf-output > pre, #workflow-surface .wf-preview pre { max-height: none; }
+    #workflow-surface .wf-preview .wf-phase-top h2 { min-width: 0; font: 500 14px/20px var(--font-mono); }
+    #workflow-surface .wf-preview-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; }
+    #workflow-surface .wf-preview-actions .wf-quiet { margin: 0; }
+    #workflow-surface .wf-preview-note { margin: 2px 0 12px; color: var(--muted); font-size: 12.5px; }
+    @container workflow (max-width: 819px) {
+      #workflow-surface .wf-body { grid-template: 'rail' auto 'main' auto 'info' auto / minmax(0, 1fr); gap: 24px; }
+      #workflow-surface .wf-info { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 36px; }
     }
-    @container workflow (max-width: 759px) {
-      #workflow-surface .wf-modes button { min-height: 38px; }
+    @container workflow (max-width: 639px) { #workflow-surface :is(.wf-back, #wf-tools) span { display: none; } }
+    @container workflow (max-width: 479px) {
+      #workflow-surface .wf-top { gap: 4px; }
+      #workflow-surface .wf-iteration .wf-quiet { display: none; }
+      #workflow-surface .wf-modes button { padding: 0 9px; }
+      #workflow-surface .wf-loop { gap: 5px; }
+    }
+    @container workflow (max-width: 599px) {
       #workflow-surface .wf-controls { width: 100%; }
-      #workflow-surface .wf-controls > .wf-btn, #workflow-surface .wf-loop, #workflow-surface .wf-iteration { flex: 1 1 auto; }
-      #workflow-surface .wf-btn, #workflow-surface .wf-iteration select, #workflow-surface .wf-loop { min-height: 44px; }
-      #workflow-surface .wf-iteration .wf-btn { width: 44px; }
-      #workflow-surface .wf-iteration-size { min-height: 44px; line-height: 42px; }
-      #workflow-surface .wf-control-divider { display: none; }
-      #workflow-surface .wf-map { padding: 18px 14px 14px; }
-      #workflow-surface .wf-steps { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 30px; }
-      #workflow-surface .wf-steps > li::after { display: none; }
-      #workflow-surface .wf-steps > li:nth-child(odd)::after { display: block; right: -21px; }
-      #workflow-surface .wf-phase { min-height: 72px; }
-      #workflow-surface .wf-phase-circle { width: 30px; height: 30px; }
-      #workflow-surface .wf-phase-name { font-size: 14.5px; }
-      #workflow-surface .wf-tabs button { min-height: 44px; }
-      #workflow-surface .wf-event summary, #workflow-surface .wf-artifact, #workflow-surface .wf-preview-head { min-height: 44px; }
-      #workflow-surface .wf-fields { grid-template-columns: minmax(0, 1fr); }
-      #workflow-surface .wf-field--mission { grid-row: auto; }
-      #workflow-surface .wf-field textarea { min-height: 112px; }
-      #workflow-surface .wf-setup { padding: 18px 18px 0; }
-      #workflow-surface .wf-metadata { grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
-      #workflow-surface .wf-metadata > div:first-child { grid-column: 1 / -1; }
-    }
-    @container workflow (max-width: 651px) { #workflow-surface .wf-ledger { grid-template-columns: minmax(0, 1fr); } }
-    @container workflow (max-width: 519px) {
-      #workflow-surface .wf-phase { flex-direction: column; align-items: flex-start; gap: 8px; }
-      #workflow-surface .wf-top-note { display: none; }
-      #workflow-surface .wf-iteration { flex-basis: 100%; }
-      #workflow-surface .wf-iteration-picker { flex: 1; }
-      #workflow-surface .wf-await { gap: 14px; padding: 18px 16px; }
-      #workflow-surface .wf-await-visual { width: 48px; height: 48px; }
-      #workflow-surface .wf-await-terminal { width: 32px; height: 28px; }
-      #workflow-surface .wf-await-phrase { font-size: 12.5px; }
-    }
-    @container workflow (max-width: 379px) {
-      #workflow-surface .wf-iteration { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
-      #workflow-surface .wf-iteration-picker { grid-column: 1 / -1; grid-row: 1; }
-      #workflow-surface .wf-iteration .wf-btn { width: 100%; }
+      #workflow-surface .wf-controls .wf-btn { flex: 1 1 auto; }
+      #workflow-surface .wf-info { grid-template-columns: minmax(0, 1fr); }
+      #workflow-surface[data-view="setup"] .wf-steps { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+      #workflow-surface[data-view="setup"] .wf-steps > li:not(:last-child)::after { left: 11px; right: auto; top: 27px; bottom: -10px; width: 1px; height: auto; }
+      #workflow-surface[data-view="setup"] .wf-phase { display: flex; gap: 12px; }
+      #workflow-surface .wf-field:not(.wf-field--mission) { grid-template-columns: minmax(0, 1fr); }
+      #workflow-surface .wf-field:not(.wf-field--mission) .wf-field-label { padding-top: 12px; }
+      #workflow-surface .wf-field :is(input, select) { min-height: 40px; padding: 4px 18px 10px; }
+      #workflow-surface .wf-choice { flex-wrap: wrap; padding-bottom: 12px; }
+      #workflow-surface .wf-choice .wf-select select { padding: 4px 30px 4px 18px; min-height: 32px; }
+      #workflow-surface .wf-choice .wf-hint { padding-left: 18px; }
+      #workflow-surface .wf-setup-footer { padding-right: 18px; }
+      #workflow-surface #wf-start { flex: 1 1 100%; }
+      #workflow-surface .wf-btn, #workflow-surface .wf-phase, #workflow-surface .wf-artifact, #workflow-surface .wf-event summary { min-height: 44px; }
     }
     @media (prefers-reduced-motion: reduce) { #workflow-surface *, #workflow-surface *::before, #workflow-surface *::after { transition: none !important; animation: none !important; } }
-    #workflow-surface .wf-phase[data-state="saving"] { background: var(--wf-blue-soft); border-color: var(--wf-blue); }
-    #workflow-surface .wf-phase[data-state="incomplete"] .wf-phase-circle { color: var(--wf-amber); border-color: var(--wf-amber); }
-    #workflow-surface .wf-phase[data-state="saved"] .wf-phase-count { color: var(--wf-green); }
-    #workflow-surface .wf-status[data-state="complete"] .wf-status-dot { background: var(--wf-green); }
-    #workflow-surface .wf-status[data-state="stopped"] .wf-status-dot, #workflow-surface .wf-status[data-state="incomplete"] .wf-status-dot { background: var(--wf-amber); }
-    #workflow-surface .wf-badge[data-state="saving"] { background: var(--wf-blue-soft); color: var(--wf-blue); }
     .chat__head > .pipe-head-meta { flex-shrink: 1; min-width: 0; }
     #btn-workflow { flex-shrink: 0; }
     @media (max-width: 1050px) {
@@ -9041,116 +9000,97 @@
         <section class="messages" id="messages" aria-label="Messages" tabindex="0"></section>
         <section class="messages agent-view" id="agent-view" aria-label="Agent session" tabindex="0" hidden></section>
       </div>
-      <section id="workflow-surface" aria-label="GSA and RSA workflow" hidden tabindex="-1">
+      <section id="workflow-surface" aria-label="GSA and RSA workflow" data-view="setup" hidden tabindex="-1">
         <div class="wf-top">
-          <button type="button" class="wf-back" id="wf-back" title="Back to the conversation">
+          <button type="button" class="wf-quiet wf-back" id="wf-back" aria-label="Back to the conversation" title="Back to the conversation">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m10 6-6 6 6 6M4 12h16"/></svg>
-            Back to conversation
+            <span>Conversation</span>
           </button>
-          <button type="button" class="wf-ledger-action" id="wf-tools">Tools</button>
-          <button type="button" class="wf-ledger-action" id="wf-edit-setup" hidden>New analysis</button>
-          <span class="wf-top-note">Live workspace analysis</span>
+          <div class="wf-modes" role="tablist" aria-label="Workflow" id="wf-modes">
+            <button type="button" role="tab" id="wf-mode-gsa" data-mode="gsa" aria-selected="true" title="Guided Security Analysis">GSA</button>
+            <button type="button" role="tab" id="wf-mode-rsa" data-mode="rsa" aria-selected="false" title="Reverse Structure Analysis">RSA</button>
+          </div>
+          <span class="wf-top-space"></span>
+          <label class="wf-loop" title="Start another iteration only after the previous report is saved.">Loop<input type="checkbox" role="switch" id="wf-loop"></label>
+          <div class="wf-iteration" id="wf-iteration-controls" hidden>
+            <button class="wf-quiet" id="wf-iteration-prev" type="button" aria-label="Previous iteration" disabled><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button>
+            <span class="wf-iteration-picker"><span class="wf-iteration-size" id="wf-iteration-label" aria-hidden="true">Iteration 1</span><select id="wf-iterations" aria-label="Run iteration"><option value="0">Iteration 1</option></select><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></span>
+            <button class="wf-quiet" id="wf-iteration-next" type="button" aria-label="Next iteration" disabled><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
+          </div>
+          <button type="button" class="wf-quiet" id="wf-tools" aria-label="Tools" title="Choose the tools an analysis may use"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2 5h5M11 5h3M2 11h3M9 11h5"/><circle cx="9" cy="5" r="1.8"/><circle cx="7" cy="11" r="1.8"/></svg><span>Tools</span></button>
         </div>
-        <header class="wf-header">
-          <div class="wf-intro">
-            <div class="wf-mode-row">
-              <div class="wf-modes" role="tablist" aria-label="Workflow" id="wf-modes">
-                <button type="button" role="tab" id="wf-mode-gsa" data-mode="gsa" aria-selected="true" title="Guided Security Analysis">GSA</button>
-                <button type="button" role="tab" id="wf-mode-rsa" data-mode="rsa" aria-selected="false" title="Reverse Structure Analysis">RSA</button>
+        <div class="wf-page">
+          <header class="wf-head">
+            <div class="wf-head-copy">
+              <h1 id="wf-title">Guided Security Analysis</h1>
+              <p class="wf-lead" id="wf-description"></p>
+              <div class="wf-status" id="wf-status" data-state="idle" role="status" aria-live="polite">
+                <span class="wf-status-dot" aria-hidden="true"></span>
+                <strong id="wf-status-label"></strong>
+                <span id="wf-status-meta"></span>
               </div>
-              <span class="wf-eyebrow">Guided workflow</span>
-            </div>
-            <h1 id="wf-title">Guided Security Analysis</h1>
-            <p class="wf-mission-summary" id="wf-description">Review the target with tool evidence, validate findings and save the report in the workspace.</p>
-          </div>
-          <dl class="wf-metadata">
-            <div><dt>Target</dt><dd id="wf-target-meta">Not selected</dd></div>
-            <div><dt>Workspace</dt><dd id="wf-workspace-meta">No workspace selected</dd></div>
-            <div><dt>Effective profile</dt><dd id="wf-profile-meta">Not started</dd></div>
-          </dl>
-        </header>
-        <section class="wf-setup" aria-labelledby="wf-setup-title" id="wf-setup">
-          <div class="wf-setup-heading">
-            <span class="wf-setup-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></span>
-            <div><h2 class="wf-setup-title" id="wf-setup-title">Set the objective</h2><p class="wf-setup-description">A clear mission. A defined target. Your Agent workspace.</p></div>
-          </div>
-          <div class="wf-fields">
-            <label class="wf-field wf-field--mission" for="wf-mission"><span class="wf-field-label"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true"><path d="M3 3h10M3 7h10M3 11h6"/></svg>Mission</span>
-              <textarea id="wf-mission" rows="3" maxlength="32000" placeholder="Describe the review goal and the evidence you need." spellcheck="true"></textarea>
-              <span class="wf-field-hint">Describe what you want to investigate and what evidence matters.</span>
-            </label>
-            <label class="wf-field" for="wf-target"><span class="wf-field-label"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><ellipse cx="8" cy="8" rx="2.5" ry="5.5"/><path d="M2.5 8h11"/></svg>Target URL</span>
-              <input id="wf-target" type="url" placeholder="https://example.com" inputmode="url" autocomplete="off" spellcheck="false">
-            </label>
-            <label class="wf-field" for="wf-profile"><span class="wf-field-label"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 2 5 2v4c0 3-5 6-5 6S3 11 3 8V4z"/></svg>Requested profile</span>
-              <span class="wf-select"><select id="wf-profile"><option value="passive">Passive</option><option value="blue">Blue</option><option value="red-authorized">Red authorized</option><option value="purple">Purple</option><option value="black-hat">Black-hat</option></select><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></span>
-            </label>
-          </div>
-          <div class="wf-setup-footer">
-            <label class="wf-authorized" id="wf-authorized-wrap" hidden><input type="checkbox" id="wf-authorized"><span><strong>I am authorized to validate this target.</strong><small>Operational checks stay within the scope I provide.</small></span></label>
-            <p class="wf-setup-note" id="wf-setup-note">The runtime confirms the effective scope and profile before tools execute.</p>
-          </div>
-        </section>
-        <div class="wf-error" id="wf-error" role="alert" hidden></div>
-        <section class="wf-run" aria-label="Run">
-          <div class="wf-run-top">
-            <div class="wf-status" id="wf-status" data-state="idle" role="status" aria-live="polite">
-              <span class="wf-status-dot" aria-hidden="true"></span>
-              <strong id="wf-status-label">Ready to start</strong>
-              <span class="wf-status-meta" id="wf-status-meta">No run started</span>
             </div>
             <div class="wf-controls" aria-label="Run controls">
-              <label class="wf-loop" title="Start another iteration only after the previous report is saved."><input type="checkbox" id="wf-loop">Loop</label>
-              <div class="wf-iteration" id="wf-iteration-controls" hidden>
-                <button class="wf-btn" id="wf-iteration-prev" type="button" aria-label="Previous iteration" disabled><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg></button>
-                <span class="wf-iteration-picker"><span class="wf-iteration-size" id="wf-iteration-label" aria-hidden="true">Iteration 1</span><select id="wf-iterations" aria-label="Run iteration"><option value="0">Iteration 1</option></select><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></span>
-                <button class="wf-btn" id="wf-iteration-next" type="button" aria-label="Next iteration" disabled><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></button>
-              </div>
-              <span class="wf-control-divider" aria-hidden="true"></span>
-              <button class="wf-btn wf-btn--primary" id="wf-play" type="button" aria-pressed="false"><svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="m7 4 14 8-14 8z"/></svg><span>Start</span></button>
-              <button class="wf-btn" id="wf-next" type="button" disabled><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 5.5 9 6.5-9 6.5zM18 5.5v13"/></svg>Next phase</button>
-              <button class="wf-btn wf-btn--stop" id="wf-stop" type="button" disabled><svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><path d="M6.5 6.5h11v11h-11z"/></svg>Stop</button>
+              <button class="wf-btn" id="wf-play" type="button" aria-pressed="false" hidden></button>
+              <button class="wf-btn" id="wf-next" type="button" title="Run the next phase, then wait again" hidden><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 5.5 9 6.5-9 6.5zM18 5.5v13"/></svg>Run one phase</button>
+              <button class="wf-btn" id="wf-stop" type="button" hidden><svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M6 6h12v12H6z"/></svg>Stop</button>
+              <button class="wf-btn" id="wf-open-result" type="button" hidden></button>
+              <button class="wf-btn wf-btn--primary" id="wf-edit-setup" type="button" hidden>New analysis</button>
             </div>
-          </div>
-          <div class="wf-map">
-            <ol class="wf-steps" id="wf-steps" aria-label="Workflow phases">
-              <li><button class="wf-phase" type="button" data-phase="selection" aria-pressed="true" data-state="idle"><span class="wf-phase-circle">1</span><span class="wf-phase-copy"><span class="wf-phase-heading"><span class="wf-phase-name">Selection</span></span><span class="wf-phase-hint">scope &amp; tools</span></span></button></li>
-              <li><button class="wf-phase" type="button" data-phase="preflight" aria-pressed="false" data-state="idle"><span class="wf-phase-circle">2</span><span class="wf-phase-copy"><span class="wf-phase-heading"><span class="wf-phase-name">Preflight</span></span><span class="wf-phase-hint">validation plan</span></span></button></li>
-              <li><button class="wf-phase" type="button" data-phase="validation" aria-pressed="false" data-state="idle"><span class="wf-phase-circle">3</span><span class="wf-phase-copy"><span class="wf-phase-heading"><span class="wf-phase-name">Validation</span></span><span class="wf-phase-hint">tool evidence</span></span></button></li>
-              <li><button class="wf-phase" type="button" data-phase="report" aria-pressed="false" data-state="idle"><span class="wf-phase-circle">4</span><span class="wf-phase-copy"><span class="wf-phase-heading"><span class="wf-phase-name">Report</span></span><span class="wf-phase-hint">review &amp; save</span></span></button></li>
-            </ol>
-            <p class="wf-map-note" id="wf-map-note">Each phase advances only after the runtime accepts its structured result.</p>
-          </div>
-          <div class="wf-context" id="wf-context" role="status" aria-live="polite">
-            <span class="wf-context-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7h.01"/></svg></span>
-            <p><strong id="wf-context-title">Set the mission and target.</strong> <span id="wf-context-text">Start the workflow when the Agent workspace and model are ready.</span><small id="wf-context-small">Activity, artifacts and evidence will appear as the runtime produces them.</small></p>
-          </div>
-        </section>
-        <div class="wf-workspace">
-          <section class="wf-details" aria-label="Selected phase">
-            <div class="wf-phase-top"><h2><span class="wf-phase-number" id="wf-phase-number">01</span><span id="wf-phase-title">Selection</span></h2><span class="wf-badge" id="wf-phase-state" data-state="idle">Not started</span></div>
-            <p class="wf-phase-description" id="wf-phase-description">Define the target, evidence scope and available tools.</p>
-            <p class="wf-phase-output" id="wf-phase-output-row">Output · <code id="wf-phase-output">No saved output</code></p>
-            <button type="button" class="wf-btn" id="wf-follow" hidden>Follow current run</button>
-            <div class="wf-tabs" id="wf-tabs" role="tablist" aria-label="Phase details">
-              <button type="button" role="tab" id="wf-tab-activity" data-tab="activity" aria-selected="true" aria-controls="wf-activity">Activity</button>
-              <button type="button" role="tab" id="wf-tab-findings" data-tab="findings" aria-selected="false" aria-controls="wf-findings" tabindex="-1">Findings</button>
-              <button type="button" role="tab" id="wf-tab-output" data-tab="output" aria-selected="false" aria-controls="wf-output" tabindex="-1">Output</button>
+          </header>
+          <div class="wf-error" id="wf-error" role="alert" hidden></div>
+          <p class="wf-note" id="wf-note" role="status" hidden></p>
+          <section class="wf-setup" id="wf-setup" aria-label="New analysis">
+            <label class="wf-field wf-field--mission" for="wf-mission"><span class="wf-field-label">Mission</span>
+              <textarea id="wf-mission" rows="3" maxlength="32000" spellcheck="true"></textarea>
+            </label>
+            <label class="wf-field" for="wf-target"><span class="wf-field-label"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><ellipse cx="8" cy="8" rx="2.5" ry="5.5"/><path d="M2.5 8h11"/></svg>Target URL</span>
+              <input id="wf-target" type="url" placeholder="https://example.com" inputmode="url" autocomplete="off" spellcheck="false">
+            </label>
+            <div class="wf-field"><label class="wf-field-label" for="wf-profile"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 2 5 2v4c0 3-5 6-5 6S3 11 3 8V4z"/></svg>Profile</label>
+              <span class="wf-choice"><span class="wf-select"><select id="wf-profile" aria-describedby="wf-profile-hint"><option value="passive">Passive</option><option value="blue">Blue</option><option value="red-authorized">Red authorized</option><option value="purple">Purple</option><option value="black-hat">Black-hat</option></select><svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 6 4 4 4-4"/></svg></span><span class="wf-hint" id="wf-profile-hint"></span></span>
             </div>
-            <div id="wf-activity" role="tabpanel" aria-labelledby="wf-tab-activity"><p class="wf-empty">No activity yet. Tool calls and accepted phase results will appear here.</p></div>
-            <div id="wf-findings" role="tabpanel" aria-labelledby="wf-tab-findings" hidden><p class="wf-empty">No findings yet. Findings will retain their evidence references and unresolved checks.</p></div>
-            <div id="wf-output" role="tabpanel" aria-labelledby="wf-tab-output" hidden><p class="wf-empty">This phase has no saved output.</p></div>
+            <label class="wf-authorized" id="wf-authorized-wrap" hidden><input type="checkbox" id="wf-authorized"><span>I am authorized to test this target.<small>Without this and a target URL, the run is limited to Passive.</small></span></label>
+            <div class="wf-setup-footer">
+              <span class="wf-where" id="wf-where"><svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round" aria-hidden="true"><path d="M2 12.5v-9h4l1.5 2H14v7z"/></svg><span id="wf-where-text"></span></span>
+              <button type="button" class="wf-quiet" id="wf-cancel-setup" hidden>Cancel</button>
+              <button type="button" class="wf-btn wf-btn--primary" id="wf-start"><svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="m7 4 14 8-14 8z"/></svg>Start analysis</button>
+            </div>
           </section>
-          <aside class="wf-ledger" aria-label="Run artifacts and evidence">
-            <div><div class="wf-ledger-heading"><h3>Run artifacts</h3><button type="button" class="wf-ledger-action" id="wf-refresh" title="Refresh saved run artifacts">Refresh</button></div><div class="wf-artifacts" id="wf-artifacts"><p class="wf-empty">No artifacts saved yet.</p></div></div>
-            <div><h3>Evidence</h3><div class="wf-evidence" id="wf-evidence"><p class="wf-empty">No evidence recorded yet.</p></div></div>
-            <div class="wf-preview">
-              <button class="wf-preview-head" id="wf-preview-toggle" type="button" aria-expanded="false" aria-controls="wf-preview-text"><span class="wf-preview-label"><strong>Preview</strong><code id="wf-preview-name"></code><span class="wf-preview-state" id="wf-preview-state"></span></span><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
-              <p class="wf-preview-note" id="wf-preview-note">Select a saved artifact to open its contents here.</p>
+          <div class="wf-body">
+            <section class="wf-rail" aria-label="Phases"><ol class="wf-steps" id="wf-steps"></ol></section>
+            <section class="wf-details" id="wf-details" aria-label="Selected phase">
+              <div class="wf-phase-top"><h2 id="wf-phase-title">Selection</h2><button type="button" class="wf-quiet" id="wf-follow" hidden></button></div>
+              <p class="wf-phase-description" id="wf-phase-description"></p>
+              <div class="wf-tabs" id="wf-tabs" role="tablist" aria-label="Phase details">
+                <button type="button" role="tab" id="wf-tab-activity" data-tab="activity" aria-selected="true" aria-controls="wf-activity">Activity</button>
+                <button type="button" role="tab" id="wf-tab-findings" data-tab="findings" aria-selected="false" aria-controls="wf-findings" tabindex="-1">Findings<span class="wf-tab-count" id="wf-findings-count"></span></button>
+                <button type="button" role="tab" id="wf-tab-evidence" data-tab="evidence" aria-selected="false" aria-controls="wf-evidence" tabindex="-1">Evidence<span class="wf-tab-count" id="wf-evidence-count"></span></button>
+                <button type="button" role="tab" id="wf-tab-output" data-tab="output" aria-selected="false" aria-controls="wf-output" tabindex="-1">Output</button>
+              </div>
+              <div id="wf-activity" role="tabpanel" aria-labelledby="wf-tab-activity"></div>
+              <div id="wf-findings" role="tabpanel" aria-labelledby="wf-tab-findings" hidden></div>
+              <div id="wf-evidence" role="tabpanel" aria-labelledby="wf-tab-evidence" hidden></div>
+              <div id="wf-output" class="wf-output" role="tabpanel" aria-labelledby="wf-tab-output" hidden></div>
+            </section>
+            <section class="wf-preview" id="wf-preview" aria-label="File" hidden>
+              <div class="wf-phase-top"><h2 id="wf-preview-name"></h2><span class="wf-badge" id="wf-preview-state" hidden></span>
+                <span class="wf-preview-actions"><button type="button" class="wf-quiet" id="wf-open-ide">Open in IDE</button><button type="button" class="wf-icon" id="wf-preview-close" aria-label="Close the file" title="Close the file"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg></button></span></div>
+              <p class="wf-preview-note" id="wf-preview-note"></p>
               <pre id="wf-preview-text" hidden></pre>
-              <button type="button" class="wf-ledger-action wf-open-ide" id="wf-open-ide" hidden>Open in IDE</button>
-            </div>
-          </aside>
+            </section>
+            <aside class="wf-info" aria-label="Run files and details">
+              <section><div class="wf-info-head"><h2>Files</h2><button type="button" class="wf-icon" id="wf-refresh" aria-label="Read the files again" title="Read the files again"><svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.6L13 6M13 2.8V6H9.8"/></svg></button></div><div class="wf-artifacts" id="wf-artifacts"></div></section>
+              <section><h2>Details</h2>
+                <dl class="wf-metadata">
+                  <div><dt>Target</dt><dd id="wf-target-meta"></dd></div>
+                  <div><dt>Profile</dt><dd id="wf-profile-meta"></dd></div>
+                  <div><dt>Workspace</dt><dd id="wf-workspace-meta"></dd></div>
+                  <div id="wf-started-row" hidden><dt>Started</dt><dd id="wf-started-meta"></dd></div>
+                  <div id="wf-run-row" hidden><dt>Run</dt><dd id="wf-run-meta"></dd></div>
+                </dl></section>
+            </aside>
+          </div>
         </div>
       </section>
       <!-- Open IDE (Agent mode): read-only view of the running agent's
@@ -43756,16 +43696,16 @@ Choose however many stages, branches, and topics the subject actually warrants; 
     const WorkflowView = (() => {
       const FLOWS = {
         gsa: [
-          ['selection', 'Selection', 'scope & tools', 'Define the target, evidence scope and available tools.'],
-          ['preflight', 'Preflight', 'validation plan', 'Turn the review goal into checks with expected evidence.'],
-          ['validation', 'Validation', 'tool evidence', 'Link each check to its tool result and saved evidence.'],
-          ['report', 'Report', 'review & save', 'Review validated results, preserve unknowns and save the final report.'],
+          ['selection', 'Selection', 'Scope & tools', 'Define the target, evidence scope and available tools.'],
+          ['preflight', 'Preflight', 'Validation plan', 'Turn the review goal into checks with expected evidence.'],
+          ['validation', 'Validation', 'Tool evidence', 'Link each check to its tool result and saved evidence.'],
+          ['report', 'Report', 'Review & save', 'Review validated results, preserve unknowns and save the final report.'],
         ],
         rsa: [
-          ['inventory', 'Inventory', 'public surface', 'Map visible routes, assets and account boundaries.'],
-          ['capture', 'Capture', 'screens & requests', 'Capture public behavior and evidence with source references.'],
-          ['structure', 'Structure', 'labelled claims', 'Build STRUCTURE.MD from captured evidence and label every claim.'],
-          ['review', 'Review', 'evidence audit', 'Audit source references, unsupported claims and remaining unknowns.'],
+          ['inventory', 'Inventory', 'Public surface', 'Map visible routes, assets and account boundaries.'],
+          ['capture', 'Capture', 'Screens & requests', 'Capture public behavior and evidence with source references.'],
+          ['structure', 'Structure', 'Labelled claims', 'Build STRUCTURE.MD from captured evidence and label every claim.'],
+          ['review', 'Review', 'Evidence audit', 'Audit source references, unsupported claims and remaining unknowns.'],
         ],
       };
       const esc = value => escapeHtml(String(value ?? ''));
@@ -43777,7 +43717,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
       const normalizedRoot = path => String(path || '').replace(/\/+$/, '');
       const profileName = value => ({ passive: 'Passive', blue: 'Blue', 'red-authorized': 'Red authorized', purple: 'Purple', 'black-hat': 'Black-hat' }[value] || value || 'Not reported');
       let section, pill, isOpen = false, uiMode = '', kind = 'gsa', viewedId = '', phase = 'selection', follow = true, tab = 'activity';
-      let diskRun = null, files = [], phaseViews = new Map(), preview = null, fileError = '', viewError = '';
+      let diskRun = null, files = [], phaseViews = new Map(), preview = null, fileError = '', viewError = '', formError = '';
       let epoch = 0, listing = false, reading = false, refreshAgain = false, refreshedKey = '', activeChatId = null, frame = 0;
       let activityKey = '', activityRows = new Map();
       let inspectHistory = false;
@@ -43791,6 +43731,17 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         'Every claim needs a receipt.',
         'Signals over assumptions.',
       ];
+      // What each profile may do, as the native scope and safety gate define it.
+      const PROFILE_HINTS = {
+        passive: 'Maps what is public. No active checks.',
+        blue: 'Adds controls, detection and hardening. No active checks.',
+        'red-authorized': 'Active checks on a target you are authorized to test.',
+        purple: 'Matches attack hypotheses with defensive coverage. No active checks.',
+        'black-hat': 'Internal full-surface mode without the scope and safety gate.',
+      };
+      const svg = (d, size = 14) => `<svg viewBox="0 0 16 16" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
+      const ICON = { check: svg('m3.5 8.5 3 3 6-7'), alert: svg('M8 4v5M8 12h.01'), file: svg('M4 2.5h5l3 3v8H4zM9 2.5v3h3'), text: svg('M3 5h10M3 8h10M3 11h6'),
+        pause: svg('M5.5 4v8M10.5 4v8'), play: svg('m5.5 3.5 7 4.5-7 4.5z') };
       const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
       let waitTimer = null, waitKey = '', waitIndex = 0;
       const q = selector => section.querySelector(selector);
@@ -43801,6 +43752,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         .filter(r => r?.kind === kind && typeof r.runId === 'string' && typeof r.runDir === 'string').slice(-12);
       const current = () => { const r = Composer.workflowSnapshot(); return r?.kind === kind ? r : null; };
       const selected = () => { const live = current(); return live && (!viewedId || live.runId === viewedId) ? live : diskRun; };
+      const setupShown = run => !run?.active && (setupOpen || !run);
       const outputName = p => p === 'report' ? 'report.md' : `${p}.json`;
       function relative(path, root) {
         const full = String(path || ''), base = normalizedRoot(root);
@@ -43828,7 +43780,8 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         refreshedKey = ''; listing = false; reading = false; activityKey = ''; activityRows.clear();
       }
       function chooseRun(id, inspect = true) {
-        inspectHistory = inspect;
+        // Choosing the run that is live goes back to following it.
+        inspectHistory = inspect && id !== current()?.runId;
         setupOpen = !id;
         retire(); viewedId = id; follow = true;
         const live = current();
@@ -43859,9 +43812,10 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         const accepted = saved.status === 'complete' ? 4 : names.indexOf(saved.phase);
         diskRun = { ...pointer, ...saved, workdir: pointer.workdir, runDir: pointer.runDir, active: false,
           status: saved.status === 'complete' ? 'complete' : 'incomplete',
-          error: saved.error || (saved.status !== 'complete' ? 'This saved run is incomplete. Inspect its effects before starting another analysis; no phase is replayed on reopen.' : ''),
+          error: saved.error || '',
           savedPhases: Object.fromEntries(names.slice(0, accepted).map(name => [name, true])) };
-        phase = saved.phase; paint(); refreshArtifacts();
+        phase = saved.phase; if (saved.status === 'complete' && follow) tab = 'output';
+        paint(); refreshArtifacts();
       }
       async function refreshArtifacts() {
         const run = selected();
@@ -43875,7 +43829,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         if (result?.ok) {
           files = (Array.isArray(result.entries) ? result.entries : []).filter(f => f.type === 'file' && typeof f.name === 'string' && !/[\/\\]/.test(f.name))
             .slice(0, 120).map(f => ({ ...f, path: `${dir}/${f.name}` }));
-          if (result.truncated) fileError = 'The runtime listing was truncated. Open the workspace in the IDE to inspect more files.';
+          if (result.truncated) fileError = 'This run has more files than can be listed here. Open the workspace in the IDE to see them all.';
           if (kind === 'rsa' && run.structurePath) {
             const rootFiles = await api('/api/agent/fs/list', { path: '' }, run, token);
             if (token !== epoch) return;
@@ -43906,10 +43860,11 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         if (!result || token !== epoch || serial !== previewSerial || preview?.path !== path) return;
         reading = false;
         if (!result.ok || result.tooLarge || result.binary || result.utf8 === false || typeof result.content !== 'string' || result.content.length > 2 * 1024 * 1024) {
-          preview = { path, content: '', status: 'Unavailable', error: result.error || 'This file cannot be previewed as bounded UTF-8 text. Open it in the workspace.' };
-        } else preview = { path, content: result.content, status: 'On disk', digest: result.digest };
+          preview = { path, content: '', status: 'Unavailable', error: result.error || 'This file is too large or is not text. Open it in the IDE.' };
+        } else preview = { path, content: result.content, status: '', digest: result.digest };
         paint();
       }
+      function closePreview() { previewAbort?.abort(); previewSerial++; reading = false; preview = null; }
       function scanActivity(run) {
         const snap = AgentView.ideSnapshot();
         if (!run || snap.convId !== Store.getActiveChat()?.id) return new Map();
@@ -43917,7 +43872,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         const allPointers = Store.getActiveChat()?.workflowRuns || [];
         const end = allPointers.filter(p => Number(p.transcriptFrom) > start).reduce((end, p) => Math.min(end, Number(p.transcriptFrom)), Infinity);
         const raw = (Store.getActiveChat()?.transcript || snap.text || '').slice(start, end);
-        const key = `${run.runId}|${raw.length}|${snap.working}`;
+        const key = `${run.runId}|${raw.length}|${snap.working}|${!!run.active}`;
         if (key === activityKey) return activityRows;
         activityKey = key; activityRows = new Map();
         let at = FLOWS[kind][0][0], n = 0;
@@ -43933,27 +43888,32 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           for (const seg of AgentView.segmentAgentText(part.text)) {
             let row = null;
             if (seg.kind === 'tool_call') {
-              row = { id: `call-${++n}`, title: `${seg.ev.name || 'tool'} · ${seg.ev.input?.path || seg.ev.input?.command || ''}`,
-                note: 'Tool call recorded; awaiting its result.', state: 'running', output: pretty(seg.ev.input) };
+              row = { id: `call-${++n}`, tool: true, name: seg.ev.name || 'tool', arg: seg.ev.input?.path || seg.ev.input?.command || '',
+                state: 'running', label: 'Waiting for its result', input: pretty(seg.ev.input) };
               pending = row;
             } else if (seg.kind === 'tool_result') {
-              row = { id: `result-${++n}`, title: `${seg.ev.name || pending?.title.split(' · ')[0] || 'Tool'} result`,
-                state: seg.ev.error || seg.ev.is_error ? 'incomplete' : 'saved', note: seg.ev.error ? 'The tool reported an error.' : 'Native tool result received.',
-                output: pretty(seg.ev.output ?? seg.ev.content ?? seg.ev.result ?? seg.ev) };
-              if (pending) { pending.state = row.state; pending.note = row.state === 'incomplete' ? 'Tool returned an error; the result is recorded below.' : 'Tool call finished; its native result is recorded below.'; }
+              const failed = !!(seg.ev.error || seg.ev.is_error), output = pretty(seg.ev.output ?? seg.ev.content ?? seg.ev.result ?? seg.ev);
+              // A result belongs to the call before it; alone, it stays a row of its own.
+              if (pending) Object.assign(pending, { state: failed ? 'incomplete' : 'saved', label: failed ? 'Error' : '', output });
+              else row = { id: `result-${++n}`, tool: true, name: seg.ev.name || 'Tool result', arg: '', state: failed ? 'incomplete' : 'saved', label: failed ? 'Error' : '', output };
               pending = null;
             } else if (seg.kind === 'tool_live') {
-              row = { id: `live-${++n}`, title: `${seg.name} · ${seg.path || ''}`, state: snap.working && run.active ? 'running' : 'incomplete',
-                note: 'Generating a tool call; no completed tool result yet.', output: short(seg.text) };
+              const going = snap.working && run.active;
+              row = { id: `live-${++n}`, tool: true, name: seg.name, arg: seg.path || '', state: going ? 'running' : 'incomplete',
+                label: going ? 'Preparing' : 'Not finished', input: short(seg.text) };
             } else if (seg.kind === 'gsa_phase_json') {
-              row = { id: `phase-${++n}`, title: `gsa_submit_phase · ${seg.data.phase}`, state: run.savedPhases?.[seg.data.phase] ? 'saved' : 'running',
-                note: run.savedPhases?.[seg.data.phase] ? 'Structured phase accepted and saved by the native host.' : 'Structured event received; native persistence has not been confirmed.', output: short(seg.json) };
+              const accepted = !!run.savedPhases?.[seg.data.phase];
+              row = { id: `phase-${++n}`, name: `${defName(seg.data.phase)} result`, arg: '', state: accepted ? 'saved' : run.active ? 'running' : 'incomplete',
+                label: accepted ? 'Saved' : run.active ? 'Not saved yet' : 'Not saved', output: short(seg.json) };
             } else if (seg.kind === 'text' || seg.kind === 'reasoning' || seg.kind === 'runtime_notice' || seg.kind === 'sys') {
-              if (String(seg.text || '').trim()) row = { id: `text-${++n}`, title: seg.kind === 'reasoning' ? 'Agent reasoning' : seg.kind === 'text' ? 'Agent output' : 'Runtime notice',
-                note: seg.kind === 'text' || seg.kind === 'reasoning' ? 'Recorded model text; phase completion requires native acceptance.' : '', state: 'waiting', output: short(seg.text) };
+              const body = String(seg.text || '').trim();
+              if (body) row = { id: `text-${++n}`, name: seg.kind === 'reasoning' ? 'Thinking' : seg.kind === 'text' ? 'Agent' : 'Notice',
+                arg: body.split('\n', 1)[0].slice(0, 200), state: 'waiting', label: '', output: short(body) };
             }
             if (row) rows.push(row);
           }
+          // A call that was cut off with its run is not still waiting for a result.
+          if (!run.active) for (const row of rows) if (row.state === 'running') Object.assign(row, { state: 'incomplete', label: 'No result' });
           activityRows.set(at, rows.slice(-80));
         }
         return activityRows;
@@ -43966,7 +43926,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         const key = `${run.runId}|${phase}|${state}`;
         if (key !== waitKey || !host.querySelector('#wf-wait')) {
           stopWaiting(); waitKey = key;
-          put(host, `<div class="wf-await" id="wf-wait" data-beat="0" role="status" aria-live="polite"><span class="wf-await-visual" aria-hidden="true"><span class="wf-await-spinner"></span><span class="wf-await-terminal"><svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="m6 7 5 5-5 5M13 17h5"/></svg></span></span><span class="wf-await-copy"><span class="wf-await-label" aria-hidden="true"><span class="wf-await-signal"></span>${esc(kind)} / ${esc(phase)}</span><span class="wf-await-phrase" id="wf-wait-phrase" aria-hidden="true">${esc(waitPhrases[0])}</span><span class="wf-await-status">${state === 'saving' ? 'Saving phase · waiting for native acceptance' : 'Waiting for Agent activity'}</span></span></div>`);
+          put(host, `<div class="wf-await" id="wf-wait" data-beat="0" role="status" aria-live="polite"><span class="wf-await-spinner" aria-hidden="true"></span><span><span class="wf-await-status">${state === 'saving' ? 'Saving this phase' : 'Waiting for Agent activity'}</span><span class="wf-await-phrase" id="wf-wait-phrase" aria-hidden="true">${esc(waitPhrases[0])}</span></span></div>`);
           text('#wf-wait-phrase', waitPhrases[0]); q('#wf-wait').dataset.beat = '0';
         }
         // Decorative copy owns one timer only while this empty live view is visible.
@@ -43985,19 +43945,27 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         host.setAttribute('aria-busy', String(!!busy));
         if (busy) { paintWaiting(host, run, state); return; }
         stopWaiting();
-        if (!rows.length) { put(host, empty(run?.active ? 'Activity appears when this phase starts.' : 'No recorded activity for this phase.')); return; }
+        if (!rows.length) { put(host, empty(run?.active ? 'What the Agent does in this phase will appear here.' : 'This conversation has no recorded activity for this phase.')); return; }
         if (!host.querySelector('.wf-events')) { host.replaceChildren(el('ol', { class: 'wf-events' })); host._wfHtml = null; }
         const list = host.firstElementChild;
+        const keys = new Set(rows.map(row => row.id));
+        for (const node of [...list.children]) if (!keys.has(node.dataset.key)) node.remove();
         const old = new Map([...list.children].map(node => [node.dataset.key, node]));
-        for (const row of rows) {
-          let node = old.get(row.id); old.delete(row.id);
+        for (const [i, row] of rows.entries()) {
+          let node = old.get(row.id);
           if (!node) node = el('li', { class: 'wf-event', 'data-key': row.id });
-          const opened = node.querySelector('details')?.open;
-          put(node, `<span class="wf-event-icon" aria-hidden="true">${row.state === 'saved' ? '✓' : row.state === 'running' ? '◌' : '·'}</span><div class="wf-event-heading"><strong>${esc(short(row.title))}</strong><span class="wf-event-time">${row.state === 'saved' ? 'Received' : row.state === 'incomplete' ? 'Incomplete' : row.state === 'running' ? 'Pending' : 'Recorded'}</span></div><p>${esc(row.note)}</p><details${opened ? ' open' : ''}><summary>Tool input & output</summary><pre>${esc(row.output)}</pre></details>`);
+          const opened = node.querySelector('details')?.open, focused = node.contains(document.activeElement);
+          const html = `<details><summary><span class="wf-event-icon" aria-hidden="true">${row.state === 'saved' ? ICON.check : row.state === 'incomplete' ? ICON.alert : row.state === 'running' ? '' : ICON.text}</span><span class="wf-event-name">${esc(short(row.name))}</span><span class="wf-event-arg">${esc(short(row.arg))}</span><span class="wf-event-time">${esc(row.label)}</span></summary><div class="wf-event-body">${row.input ? `<div><h4>Input</h4><pre>${esc(row.input)}</pre></div>` : ''}${row.output ? `<div>${row.tool ? '<h4>Result</h4>' : ''}<pre>${esc(row.output)}</pre></div>` : ''}</div></details>`;
+          if (node._wfHtml !== html) {
+            put(node, html);
+            if (opened) node.querySelector('details').open = true;
+            if (focused) node.querySelector('summary').focus({ preventScroll: true });
+          }
+          if (row.tool) node.dataset.tool = ''; else delete node.dataset.tool;
           node.dataset.state = row.state;
-          list.append(node);
+          // Moving a row that is already in place would take the focus from it.
+          if (list.children[i] !== node) list.insertBefore(node, list.children[i] || null);
         }
-        for (const node of old.values()) node.remove();
       }
       function paint() {
         if (!section || !isOpen) return;
@@ -44007,38 +43975,61 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         const def = defs.find(d => d[0] === phase) || defs[0]; phase = def[0];
         const phaseState = p => run?.savedPhases?.[p] ? 'saved' : run?.phase === p && run?.status !== 'preparing'
           ? run.saving ? 'saving' : run.pendingPrompt ? 'waiting' : active ? 'running' : ['stopped', 'stopping', 'incomplete'].includes(run.status) ? 'incomplete' : 'waiting' : 'waiting';
+        const status = run?.status || 'idle', setup = setupShown(run);
         const count = Object.keys(run?.savedPhases || {}).length;
-        text('#wf-title', kind === 'gsa' ? 'Guided Security Analysis' : 'Reverse Structure Analysis');
-        text('#wf-description', run?.mission || (kind === 'gsa' ? 'Review the target, validate findings with tool evidence and save the report.' : 'Map public pages, user journeys and visible architecture into STRUCTURE.MD.'));
-        text('#wf-target-meta', run?.targetUrl || q('#wf-target').value || 'Not selected');
-        q('#wf-target-meta').title = run?.targetUrl || q('#wf-target').value || '';
-        text('#wf-workspace-meta', basename(run?.workdir || Store.getState().ui.agentWorkdir) || 'Choose a workspace');
-        q('#wf-workspace-meta').title = run?.workdir || Store.getState().ui.agentWorkdir || '';
-        text('#wf-profile-meta', run ? profileName(run.profileEffective) : 'Not started');
-        q('#wf-profile-meta').title = run?.profileRequested ? `Requested: ${profileName(run.profileRequested)}` : '';
-        q('#wf-authorized-wrap').hidden = false;
-        q('#wf-setup').hidden = active || !setupOpen;
-        q('#wf-edit-setup').hidden = active || !run;
-        q('#wf-edit-setup').textContent = setupOpen ? 'Close setup' : 'New analysis';
+        const flowName = kind === 'gsa' ? 'Guided Security Analysis' : 'Reverse Structure Analysis';
+        const workdir = run?.workdir || Store.getState().ui.agentWorkdir || '';
+        section.dataset.view = setup ? 'setup' : 'run';
+        text('#wf-title', setup ? flowName : run.mission || run.targetUrl || flowName);
+        q('#wf-title').title = setup ? '' : String(run.mission || '').slice(0, 1000);
+        q('#wf-description').hidden = !setup;
+        text('#wf-description', kind === 'gsa' ? 'Reviews a target in four phases, backs every finding with tool evidence and saves a report.' : 'Maps public pages, user journeys and visible architecture into STRUCTURE.MD.');
+
+        const busyElsewhere = !!anyLive?.active || Composer.workflowIsSaving() || AgentView.isWorking(), profile = q('#wf-profile').value;
+        q('#wf-setup').hidden = !setup;
+        q('#wf-cancel-setup').hidden = !run;
+        q('#wf-mission').placeholder = kind === 'gsa' ? 'What should be reviewed, and which evidence matters?' : 'Which pages and journeys should be mapped?';
+        // Only this profile is gated by an authorization; the others never read it.
+        q('#wf-authorized-wrap').hidden = profile !== 'red-authorized';
+        text('#wf-profile-hint', PROFILE_HINTS[profile] || '');
         for (const id of ['#wf-mission', '#wf-target', '#wf-profile', '#wf-authorized']) q(id).disabled = !!anyLive?.active;
+        q('#wf-start').disabled = busyElsewhere;
+        q('#wf-where').classList.toggle('is-blocked', busyElsewhere);
+        text('#wf-where-text', busyElsewhere ? 'The Agent is working. Wait for it to finish, or stop it.' : basename(workdir) || 'No folder chosen yet');
+        q('#wf-where').title = workdir;
         for (const m of ['gsa', 'rsa']) q(`#wf-mode-${m}`).setAttribute('aria-selected', String(kind === m));
-        const status = run?.status || 'idle';
-        text('#wf-status-label', status === 'preparing' ? 'Preparing analysis' : status === 'saving' ? `Saving ${defName(run.phase)}`
+
+        text('#wf-status-label', status === 'preparing' ? 'Preparing' : status === 'saving' ? `Saving ${defName(run.phase)}`
           : status === 'paused' ? `Paused before ${defName(run.phase)}` : status === 'running' ? `${defName(run.phase)} in progress`
-          : status === 'complete' ? 'Run complete' : status === 'stopping' ? 'Stopping analysis' : status === 'stopped' ? 'Stopped · incomplete'
-          : status === 'loading' ? 'Reading native run state' : status === 'incomplete' ? 'Run incomplete' : 'Ready to start');
+          : status === 'complete' ? 'Complete' : status === 'stopping' ? 'Stopping' : status === 'stopped' ? 'Stopped'
+          : status === 'loading' ? 'Opening the saved run' : status === 'incomplete' ? 'Not finished' : status === 'unavailable' ? 'Could not be opened' : '');
         q('#wf-status').dataset.state = status;
-        text('#wf-status-meta', run?.runId ? `${count} of 4 phases saved · ${run.runId}` : 'No run started');
-        const loopWaiting = ownCurrent && run?.complete && run.paused && Store.getSettings().gsaLoop === 'on';
-        const label = loopWaiting ? 'Resume loop' : active ? run.paused ? run.pendingPrompt ? 'Resume' : 'Continue after phase' : 'Pause after phase' : 'Start analysis';
-        q('#wf-play span').textContent = label;
-        q('#wf-play').setAttribute('aria-pressed', String(active && run.paused));
-        q('#wf-play').disabled = status === 'preparing' || status === 'loading' || status === 'stopping' || (!active && (Composer.workflowIsSaving() || !!anyLive?.active || AgentView.isWorking())) || (active && !ownCurrent);
-        q('#wf-play').title = active ? 'Pause affects the next phase; the current turn and save finish normally.' : 'Prepare and start an actual Agent analysis';
-        q('#wf-next').disabled = !ownCurrent || !run?.pendingPrompt || run.saving;
-        q('#wf-stop').disabled = !ownCurrent || (!active && !loopWaiting) || status === 'stopping';
+        text('#wf-status-meta', run?.runId && status !== 'unavailable' ? `${count} of 4 phases saved` : '');
+        const loopOn = Store.getSettings().gsaLoop === 'on', loopWaiting = ownCurrent && !!run?.complete && run.paused && loopOn;
+        const play = q('#wf-play'), resume = loopWaiting || (active && run.paused);
+        play.hidden = !(ownCurrent && active) && !loopWaiting;
+        put(play, `${resume ? ICON.play : ICON.pause}<span>${loopWaiting ? 'Resume loop' : resume ? run.pendingPrompt ? 'Resume' : 'Keep going' : 'Pause after phase'}</span>`);
+        play.classList.toggle('wf-btn--primary', resume);
+        play.setAttribute('aria-pressed', String(active && run.paused));
+        play.disabled = status === 'preparing' || status === 'stopping';
+        play.title = resume ? '' : 'The current phase finishes and is saved first.';
+        const next = q('#wf-next'), stop = q('#wf-stop');
+        next.hidden = !ownCurrent || !run?.pendingPrompt || run.saving;
+        stop.hidden = !ownCurrent || (!active && !loopWaiting && status !== 'stopping');
+        stop.disabled = status === 'stopping';
+        q('#wf-edit-setup').hidden = !run || active || loopWaiting || !!anyLive?.active || status === 'stopping';
         q('#wf-loop').closest('label').hidden = kind !== 'gsa';
-        q('#wf-loop').checked = Store.getSettings().gsaLoop === 'on';
+        q('#wf-loop').checked = loopOn;
+
+        const structure = kind === 'rsa' && files.find(f => f.path === relative(run?.structurePath, run?.workdir));
+        const done = status === 'complete' && count === 4;
+        const note = setup ? '' : loopWaiting ? 'The report is saved. Resume to start the next iteration.'
+          : active && run.paused && !run.pendingPrompt ? 'The run will pause once the current phase is finished and saved.' : '';
+        text('#wf-note', note); q('#wf-note').hidden = !note;
+        const opened = preview ? preview.path === structure?.path : phase === defs[3][0] && tab === 'output' && !structure;
+        q('#wf-open-result').hidden = !done || opened;
+        text('#wf-open-result', structure ? 'Open STRUCTURE.MD' : kind === 'gsa' ? 'Open the report' : 'Open the review');
+
         const pointers = history();
         q('#wf-iteration-controls').hidden = !pointers.length;
         put(q('#wf-iterations'), pointers.map(r => `<option value="${esc(r.runId)}">Iteration ${esc(r.iteration)}${r.runId === live?.runId ? ' · Current' : ''}</option>`).join(''));
@@ -44047,53 +44038,81 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         const position = pointers.findIndex(r => r.runId === run?.runId);
         q('#wf-iteration-prev').disabled = position <= 0;
         q('#wf-iteration-next').disabled = position < 0 || position >= pointers.length - 1;
-        put(q('#wf-steps'), defs.map((d, i) => `<li><button class="wf-phase" type="button" data-phase="${d[0]}" data-state="${phaseState(d[0])}" aria-pressed="${d[0] === phase}"${d[0] === run?.phase && active ? ' aria-current="step"' : ''}><span class="wf-phase-circle">${run?.savedPhases?.[d[0]] ? '✓' : String(i + 1).padStart(2, '0')}</span><span class="wf-phase-copy"><span class="wf-phase-heading"><span class="wf-phase-name">${d[1]}</span><span class="wf-phase-count">${run?.savedPhases?.[d[0]] ? 'Saved' : ''}</span></span><span class="wf-phase-hint">${d[2]}</span></span></button></li>`).join(''));
-        text('#wf-context-title', run?.status === 'complete' ? 'The final output was accepted and saved.' : run?.paused ? 'Pause takes effect between phases.' : active ? 'The native Agent owns the current work.' : run ? 'Previous effects and evidence are retained.' : 'Set the mission and target.');
-        text('#wf-context-text', active ? run.paused && !run.pendingPrompt ? 'The current turn and save finish before the next phase waits.' : run.pendingPrompt ? 'Resume continues the unsent native prompt exactly once.' : 'Tool results and native phase acceptance determine progress.' : run ? 'Reopening never repeats an interrupted action.' : 'Start when the Agent workspace and selected model are ready.');
-        text('#wf-context-small', run?.runDir || 'Activity, artifacts and evidence appear only as the runtime produces them.');
-        text('#wf-map-note', kind === 'gsa' && Store.getSettings().gsaLoop === 'on' ? 'Saved report.md → next Selection · prior evidence retained' : 'Each phase advances only after the native host accepts and saves its result.');
-        text('#wf-phase-number', String(defs.indexOf(def) + 1).padStart(2, '0')); text('#wf-phase-title', def[1]);
-        text('#wf-phase-description', def[3]); text('#wf-phase-output', outputName(phase));
+
+        const steps = q('#wf-steps'), focusedPhase = steps.contains(document.activeElement) ? document.activeElement.dataset.phase : '';
+        // The status line says what is happening; here a mark per phase is enough.
+        const stateName = { saved: 'saved', running: 'in progress', saving: 'being saved', incomplete: 'not finished', waiting: 'not started' };
+        put(steps, defs.map((d, i) => {
+          const state = setup ? 'waiting' : phaseState(d[0]), shown = !setup && !preview && d[0] === phase;
+          const body = `<span class="wf-phase-mark" aria-hidden="true">${state === 'saved' ? ICON.check : state === 'incomplete' ? ICON.alert : i + 1}</span><span class="wf-phase-copy"><span class="wf-phase-name">${d[1]}</span><span class="wf-phase-hint">${d[2]}</span></span>`;
+          return `<li>${setup ? `<div class="wf-phase" data-phase="${d[0]}" data-state="waiting">${body}</div>`
+            : `<button class="wf-phase" type="button" data-phase="${d[0]}" data-state="${state}" aria-label="${d[1]}, ${stateName[state]}" aria-pressed="${shown}"${d[0] === run?.phase && active ? ' aria-current="step"' : ''}>${body}</button>`}</li>`;
+        }).join(''));
+        if (focusedPhase && !steps.contains(document.activeElement)) steps.querySelector(`button[data-phase="${focusedPhase}"]`)?.focus({ preventScroll: true });
+
+        text('#wf-phase-title', def[1]); text('#wf-phase-description', def[3]);
         q('#wf-follow').hidden = !live?.runId || (!inspectHistory && (follow || phase === live.phase));
-        const ps = phaseState(phase); q('#wf-phase-state').dataset.state = ps;
-        text('#wf-phase-state', ({ saved: 'Saved', running: 'Running', saving: 'Saving', incomplete: 'Incomplete', waiting: 'Waiting' })[ps]);
-        for (const name of ['activity', 'findings', 'output']) {
+        text('#wf-follow', live?.active ? 'Go to the live phase' : 'Go to the latest run');
+        for (const name of TABS) {
           q(`#wf-tab-${name}`).setAttribute('aria-selected', String(name === tab)); q(`#wf-tab-${name}`).tabIndex = name === tab ? 0 : -1;
           q(`#wf-${name}`).hidden = name !== tab;
         }
         const rows = scanActivity(run).get(phase) || [];
-        paintActivity(rows, run, ps);
-        const view = phaseViews.get(phase), data = view?.data;
+        paintActivity(rows, run, phaseState(phase));
+        const view = phaseViews.get(phase), data = view?.data, saved = !!run?.savedPhases?.[phase];
+        const list = value => (Array.isArray(value) ? value : []).filter(v => typeof v === 'string' && v).slice(0, 20);
+        const badge = value => value ? `<span class="wf-badge" data-state="${esc(String(value).toLowerCase())}">${esc(String(value).charAt(0).toUpperCase() + String(value).slice(1).toLowerCase())}</span>` : '';
+        const refs = values => values.length ? `<div class="wf-refs">${values.map(v => `<code>${esc(v)}</code>`).join('')}</div>` : '';
         const findings = records(data?.findings || data?.claims || data?.hypotheses);
         const unknownValue = data?.remainingUnknowns || data?.unknowns;
         const unknowns = Array.isArray(unknownValue) ? unknownValue.filter(v => v != null) : unknownValue ? [unknownValue] : [];
-        put(q('#wf-findings'), findings.length || unknowns.length ? `<div class="wf-findings">${findings.slice(0, 80).map(f => `<div class="wf-finding"><span aria-hidden="true">·</span><div><strong>${esc(f.title || f.claim || f.section || 'Recorded finding')}</strong><p>${esc(f.why || f.impact || f.evidence || '')}</p><code>${esc([f.status, f.severity, ...(Array.isArray(f.evidenceRefs) ? f.evidenceRefs : [])].filter(Boolean).join(' · '))}</code></div></div>`).join('')}${unknowns.slice(0, 40).map(f => `<div class="wf-finding"><span aria-hidden="true">?</span><div><strong>Unknown</strong><p>${esc(pretty(f))}</p></div></div>`).join('')}</div>` : empty(run?.savedPhases?.[phase] ? 'No findings were recorded in this saved phase.' : 'Findings appear after native acceptance. Model text and pending submissions are available under Activity.'));
-        put(q('#wf-output'), view ? `<p class="wf-output-head">Saved phase bytes · ${esc(outputName(phase))}</p><pre>${esc(view.content)}</pre>` : empty(run?.savedPhases?.[phase] ? 'This phase was accepted, but its file could not be read. Refresh or open the workspace.' : 'No saved output for this phase.'));
-        put(q('#wf-artifacts'), files.length ? files.map(f => {
-          const p = f.name.replace(/\.(json|md)$/i, ''), accepted = !!run?.savedPhases?.[p];
-          return `<button type="button" class="wf-artifact" data-path="${esc(f.path)}" aria-pressed="${f.path === preview?.path}"><span aria-hidden="true">▤</span><span class="wf-artifact-name">${esc(f.name)}</span><span class="wf-artifact-status" data-state="${accepted ? 'saved' : 'waiting'}">${accepted ? 'Saved' : 'On disk'}</span></button>`;
-        }).join('') : empty(listing ? 'Reading native artifacts…' : fileError || 'No artifacts listed yet.'));
-        const evidence = [...phaseViews.values()].flatMap(v => records(v.data?.evidence)).slice(-40);
-        put(q('#wf-evidence'), evidence.length ? evidence.map(e => `<div class="wf-evidence-item"><span><strong>${esc(e.id || 'Evidence')}</strong> · ${esc(e.evidence || e.text || e.claim || '')}</span><code>${esc(e.source || (Array.isArray(e.evidenceRefs) ? e.evidenceRefs.join(', ') : ''))}</code><span class="wf-evidence-state" data-state="${esc(String(e.status || 'recorded').toLowerCase())}">${esc(e.status || 'RECORDED')}</span></div>`).join('') : empty('No evidence recorded in accepted phase files yet.'));
-        text('#wf-preview-name', preview ? basename(preview.path) : ''); text('#wf-preview-state', preview?.status || '');
-        text('#wf-preview-note', preview?.error || (preview?.digest ? `Host file · ${preview.digest}` : 'Select a saved artifact to read its original bytes.'));
-        text('#wf-preview-text', preview?.content || '');
-        q('#wf-preview-text').hidden = !preview || q('#wf-preview-toggle').getAttribute('aria-expanded') !== 'true';
-        q('#wf-open-ide').hidden = !preview || reading;
-        const error = viewError || run?.error || fileError;
-        text('#wf-error', error); q('#wf-error').hidden = !error;
+        text('#wf-findings-count', findings.length || '');
+        put(q('#wf-findings'), findings.length || unknowns.length ? `${findings.length ? `<ul class="wf-rows">${findings.map(f => {
+          const detail = f.why || f.impact || (typeof f.evidence === 'string' ? f.evidence : '');
+          return `<li class="wf-row"><div class="wf-row-top"><strong>${esc(f.title || f.claim || f.section || 'Recorded finding')}</strong>${badge(f.severity || f.status)}</div>${detail && detail !== f.title ? `<p>${esc(detail)}</p>` : ''}${refs([...list(f.evidence), ...list(f.evidenceRefs)])}</li>`;
+        }).join('')}</ul>` : ''}${unknowns.length ? `<h3 class="wf-group">Still unknown</h3><ul class="wf-rows">${unknowns.slice(0, 40).map(f => `<li class="wf-row"><p>${esc(pretty(f))}</p></li>`).join('')}</ul>` : ''}`
+          : empty(saved ? 'This phase recorded no findings.' : 'Findings appear once this phase is saved.'));
+        const evidence = [...phaseViews].flatMap(([name, v]) => records(v.data?.evidence).map(e => ({ ...e, phase: name }))).slice(-40);
+        text('#wf-evidence-count', evidence.length || '');
+        put(q('#wf-evidence'), evidence.length ? `<ul class="wf-rows">${evidence.map(e => `<li class="wf-row"><div class="wf-row-top"><strong>${esc(e.evidence || e.text || e.claim || e.id || 'Evidence')}</strong>${badge(e.status)}</div><div class="wf-refs"><span>${esc([e.id, defName(e.phase)].filter(Boolean).join(' · '))}</span>${[...list([e.source]), ...list(e.evidenceRefs)].map(v => `<code>${esc(v)}</code>`).join('')}</div></li>`).join('')}</ul>`
+          : empty('Evidence from every phase is collected here once it is saved.'));
+        put(q('#wf-output'), view ? `<p class="wf-output-head">${ICON.file}${esc(outputName(phase))}</p>${phase === 'report' ? `<div class="md">${renderMarkdownCached(view.content)}</div>` : `<pre>${esc(view.content)}</pre>`}`
+          : empty(saved ? 'This phase is saved, but its file could not be read. Read the files again or open the workspace.' : 'The output appears once this phase is saved.'));
+
+        // Results first, in the order of the phases; the run's working files after them.
+        const rank = f => { const i = defs.findIndex(d => outputName(d[0]) === f.name); return f.path === structure?.path ? -2 : i < 0 || !run?.savedPhases?.[defs[i][0]] ? 9 : f.name === 'report.md' ? -1 : i; };
+        put(q('#wf-artifacts'), files.length ? [...files].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)).map(f =>
+          `<button type="button" class="wf-artifact" data-path="${esc(f.path)}" title="${esc(f.name)}" aria-pressed="${f.path === preview?.path}">${ICON.file}<span class="wf-artifact-name">${esc(f.name)}</span></button>`).join('')
+          : empty(listing ? 'Reading the files…' : run?.runId ? 'No files yet.' : 'Files appear when the run starts.'));
         q('#wf-refresh').disabled = listing || !canRead(run);
+
+        text('#wf-target-meta', run?.targetUrl || 'No target URL');
+        text('#wf-workspace-meta', basename(workdir) || 'No folder'); q('#wf-workspace-meta').title = workdir;
+        const limited = run?.profileRequested && run.profileEffective && run.profileRequested !== run.profileEffective;
+        text('#wf-profile-meta', run?.profileEffective ? profileName(run.profileEffective) + (limited ? ` · ${profileName(run.profileRequested)} was requested` : '') : 'Not confirmed yet');
+        const startedMs = Number(run?.startedMs) || 0;
+        q('#wf-started-row').hidden = !startedMs; text('#wf-started-meta', startedMs ? new Date(startedMs).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '');
+        q('#wf-run-row').hidden = !run?.runId; text('#wf-run-meta', run?.runId || ''); q('#wf-run-meta').title = run?.runDir || '';
+
+        q('#wf-details').hidden = !!preview; q('#wf-preview').hidden = !preview;
+        text('#wf-preview-name', preview ? basename(preview.path) : '');
+        text('#wf-preview-state', preview?.status || ''); q('#wf-preview-state').hidden = !preview?.status;
+        text('#wf-preview-note', preview?.error || preview?.path || '');
+        text('#wf-preview-text', preview?.content || ''); q('#wf-preview-text').hidden = !preview?.content;
+        const error = setup ? formError : viewError || run?.error || fileError;
+        text('#wf-error', error); q('#wf-error').hidden = !error;
         const key = `${run?.runId || ''}|${count}`;
         if (key !== refreshedKey && canRead(run)) { refreshedKey = key; refreshArtifacts(); }
       }
       const defName = p => FLOWS[kind].find(d => d[0] === p)?.[1] || p || 'analysis';
+      const TABS = ['activity', 'findings', 'evidence', 'output'];
       function schedule() {
         if (!isOpen || frame) return;
         frame = requestAnimationFrame(() => { frame = 0; paint(); });
       }
       function setKind(next) {
         if (!FLOWS[next]) return;
-        kind = next; tab = 'activity';
+        kind = next; tab = 'activity'; formError = '';
         const live = current(), pointers = history();
         chooseRun(live?.runId || pointers.at(-1)?.runId || '', false);
       }
@@ -44121,39 +44140,51 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         q('#wf-target').value = Store.getSettings().gsaTargetUrl || '';
         on(pill, 'click', () => isOpen ? close() : open()); on(q('#wf-back'), 'click', close);
         on(q('#wf-mode-gsa'), 'click', () => setKind('gsa')); on(q('#wf-mode-rsa'), 'click', () => setKind('rsa'));
-        on(q('#wf-play'), 'click', async () => {
+        on(q('#wf-play'), 'click', () => {
           const run = selected();
-          if (run?.complete && run.paused && Store.getSettings().gsaLoop === 'on') { Composer.resumeWorkflow(); return; }
-          if (run?.active) { if (run.paused) Composer.resumeWorkflow(); else Composer.pauseWorkflow(); return; }
-          if (!setupOpen) { setupOpen = true; paint(); q('#wf-mission').focus(); return; }
-          const mission = q('#wf-mission').value.trim(), target = q('#wf-target').value.trim();
-          viewError = '';
-          if (!mission && !target) { viewError = 'Enter a mission or target URL before starting.'; paint(); q('#wf-mission').focus(); return; }
+          if (run?.paused) Composer.resumeWorkflow(); else Composer.pauseWorkflow();
+        });
+        on(q('#wf-start'), 'click', async () => {
+          const mission = q('#wf-mission').value.trim(), target = q('#wf-target').value.trim(), profile = q('#wf-profile').value;
+          formError = '';
+          if (!mission && !target) { formError = 'Enter a mission or a target URL first.'; paint(); q('#wf-mission').focus(); return; }
           if (target && !q('#wf-target').checkValidity()) { q('#wf-target').reportValidity(); return; }
-          Store.setSettings({ securityProfile: q('#wf-profile').value, securityAuthorized: q('#wf-authorized').checked, gsaTargetUrl: target,
+          Store.setSettings({ securityProfile: profile, securityAuthorized: profile === 'red-authorized' && q('#wf-authorized').checked, gsaTargetUrl: target,
             planMode: 'off', gsaMode: 'off', rsaMode: 'off' });
-          retire(); viewedId = ''; phase = FLOWS[kind][0][0]; follow = true; setupOpen = false;
-          await Composer.startWorkflow(kind, mission, target); paint();
+          const before = current()?.runId;
+          retire(); viewedId = ''; phase = FLOWS[kind][0][0]; follow = true; setupOpen = false; tab = 'activity'; inspectHistory = false;
+          section.scrollTop = 0; section.focus({ preventScroll: true });
+          const started = await Composer.startWorkflow(kind, mission, target), now = current();
+          // Refused before it was prepared (no folder, Agent busy): keep the form and its text.
+          if (!started && (!now || now.runId && now.runId === before)) setupOpen = true;
+          paint();
         });
         on(q('#wf-next'), 'click', () => Composer.resumeWorkflow(true)); on(q('#wf-stop'), 'click', () => Composer.stopWorkflow());
         on(q('#wf-loop'), 'change', () => Composer.setGsaLoop(q('#wf-loop').checked ? 'on' : 'off'));
         on(q('#wf-tools'), 'click', () => Composer.openGsaToolsDialog());
         on(q('#wf-edit-setup'), 'click', () => {
-          setupOpen = !setupOpen;
           const run = selected();
-          if (setupOpen && run) { q('#wf-mission').value = run.mission || ''; q('#wf-target').value = run.targetUrl || ''; }
-          paint(); if (setupOpen) q('#wf-mission').focus();
+          setupOpen = true; formError = '';
+          if (run) { q('#wf-mission').value = run.mission || ''; q('#wf-target').value = run.targetUrl || ''; }
+          paint(); section.scrollTop = 0; q('#wf-mission').focus();
+        });
+        on(q('#wf-cancel-setup'), 'click', () => { setupOpen = false; formError = ''; paint(); q('#wf-edit-setup').focus(); });
+        on(q('#wf-profile'), 'change', paint);
+        on(q('#wf-open-result'), 'click', () => {
+          const structure = kind === 'rsa' && files.find(f => f.path === relative(selected()?.structurePath, selected()?.workdir));
+          if (structure) { openArtifact(structure.path); return; }
+          closePreview(); phase = FLOWS[kind][3][0]; tab = 'output'; paint();
         });
         on(q('#wf-follow'), 'click', () => { const run = current(); if (run?.runId) chooseRun(run.runId, false); });
         on(q('#wf-iterations'), 'change', () => chooseRun(q('#wf-iterations').value));
         const changeIteration = direction => { const list = history(), i = list.findIndex(r => r.runId === selected()?.runId); if (list[i + direction]) chooseRun(list[i + direction].runId); };
         on(q('#wf-iteration-prev'), 'click', () => changeIteration(-1)); on(q('#wf-iteration-next'), 'click', () => changeIteration(1));
-        on(q('#wf-steps'), 'click', event => { const button = event.target.closest('[data-phase]'); if (button) { phase = button.dataset.phase; follow = false; paint(); } });
+        on(q('#wf-steps'), 'click', event => { const button = event.target.closest('[data-phase]'); if (button) { closePreview(); phase = button.dataset.phase; follow = false; paint(); } });
         on(q('#wf-tabs'), 'click', event => { const button = event.target.closest('[data-tab]'); if (button) { tab = button.dataset.tab; paint(); } });
         on(q('#wf-tabs'), 'keydown', event => {
           if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-          event.preventDefault(); const names = ['activity', 'findings', 'output'];
-          tab = event.key === 'Home' ? names[0] : event.key === 'End' ? names[2] : names[(names.indexOf(tab) + (event.key === 'ArrowRight' ? 1 : 2)) % 3];
+          event.preventDefault();
+          tab = event.key === 'Home' ? TABS[0] : event.key === 'End' ? TABS.at(-1) : TABS[(TABS.indexOf(tab) + (event.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length];
           paint(); q(`#wf-tab-${tab}`).focus();
         });
         on(q('#wf-refresh'), 'click', () => {
@@ -44161,8 +44192,8 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           const run = selected();
           if (run && run !== current() && !run.active) hydrate(run); else refreshArtifacts();
         });
-        on(q('#wf-artifacts'), 'click', event => { const button = event.target.closest('[data-path]'); if (button) { q('#wf-preview-toggle').setAttribute('aria-expanded', 'true'); openArtifact(button.dataset.path); } });
-        on(q('#wf-preview-toggle'), 'click', () => { const toggle = q('#wf-preview-toggle'); toggle.setAttribute('aria-expanded', String(toggle.getAttribute('aria-expanded') !== 'true')); paint(); });
+        on(q('#wf-artifacts'), 'click', event => { const button = event.target.closest('[data-path]'); if (button) openArtifact(button.dataset.path); });
+        on(q('#wf-preview-close'), 'click', () => { const path = preview?.path; closePreview(); paint(); [...q('#wf-artifacts').querySelectorAll('[data-path]')].find(b => b.dataset.path === path)?.focus(); });
         on(q('#wf-open-ide'), 'click', () => { if (preview) { const path = preview.path; close(); AgentIde.reveal(path, 0, 0, { label: 'RSA/GSA', back: () => open(kind) }); } });
         on(section, 'keydown', event => { if (event.key === 'Escape' && !event.target.matches('input, textarea, select')) close(); });
         Composer.onWorkflowUpdate(() => {
