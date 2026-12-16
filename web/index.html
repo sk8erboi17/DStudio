@@ -1959,7 +1959,6 @@
 
     /* Skill chip next to the live working label */
     .agent-skill-chip {
-      margin-left: 8px;
       padding: 1px 8px;
       border: 1px solid var(--border-2);
       border-radius: 999px;
@@ -6478,27 +6477,6 @@
     }
     .agent-live-tail { display: contents; }
 
-    .agent-elapsed {
-      align-self: flex-start;
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      width: fit-content;
-      margin-top: -0.25rem;
-      padding: 3px 8px;
-      border: 1px solid var(--border);
-      border-radius: 999px;
-      background: var(--surface);
-      color: var(--faint);
-      font-family: var(--font-mono);
-      font-size: 0.72rem;
-    }
-    .agent-elapsed--live {
-      color: var(--accent-2);
-      border-color: var(--accent);
-      background: var(--accent-soft);
-    }
-
     .agent-banner {
       background: var(--surface);
       border: 1px solid var(--warn);
@@ -6617,7 +6595,7 @@
       font-family: var(--font-mono);
       font-size: 0.78rem;
       color: var(--faint);
-      padding: 0 0.3rem;
+      padding: 0;
     }
 
     /* An interruption or runtime warning must remain readable in both themes;
@@ -6696,38 +6674,30 @@
     .diffcard--pending .diff-verb { color: var(--muted); }
     .diffcard--pending .diff-path { color: var(--faint); }
 
+    /* One quiet line while a turn runs: pulsing dot, state, elapsed time and
+       engine figures. Only the dot moves, so it costs the local GPU nothing. */
     .agent-working {
-      color: var(--muted);
-      font-size: 0.82rem;
-      font-style: italic;
-      padding: 0.2rem 0.3rem;
+      display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 24px;
+      color: var(--muted); font-size: 13px; line-height: 20px; font-variant-numeric: tabular-nums;
     }
-
+    .agent-working::before {
+      flex: none; width: 7px; height: 7px; margin-right: 2px; border-radius: 50%;
+      background: var(--accent); content: ''; animation: loading-led 1.5s ease-in-out infinite;
+    }
+    .agent-working.is-silent::before { background: var(--faint); animation: none; }
+    @media (prefers-reduced-motion: reduce) { .agent-working::before { animation: none; } }
+    .agent-working__label { color: var(--text-2); font-weight: 540; }
     .agent-working__ide {
       display: inline-flex; align-items: center; gap: 6px;
-      margin-left: 12px; padding: 3px 10px;
+      margin-left: auto; padding: 3px 10px;
       border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
       border-radius: 999px;
       background: color-mix(in srgb, var(--accent) 10%, transparent);
-      color: var(--accent-2); font-family: inherit; font-size: 12px; font-weight: 500; line-height: 1.3; font-style: normal;
-      cursor: pointer; vertical-align: middle;
+      color: var(--accent-2); font-family: inherit; font-size: 12px; font-weight: 500; line-height: 1.3;
+      cursor: pointer;
     }
     .agent-working__ide:hover { background: color-mix(in srgb, var(--accent) 18%, transparent); }
     .agent-working__ide:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-    .agent-working__label::after {
-      content: '▍';
-      color: var(--accent);
-      animation: blink 1s steps(2, start) infinite;
-    }
-
-    /* Second row under the live label: elapsed (same font, inherited) with
-       the active-skill chip beside it. */
-    .agent-working__sub {
-      display: flex;
-      align-items: center;
-      gap: 0.6rem;
-      margin-top: 0.25rem;
-    }
 
     /* Agent quick-commands row */
     .agent-cmds {
@@ -6763,10 +6733,14 @@
 
     /* Agent and Cowork share the same instrumented conversation surface. */
     body.agent-cowork-mode .agent-inner {
-      max-width: min(100%, 840px);
       gap: 18px;
       padding: 8px 0 26px;
     }
+    /* A conversation is exactly as wide as the composer below it. The mark of
+       each response sits in the gutter; everything the response contains starts
+       at the same edge, the one of its name. */
+    body.agent-cowork-mode .agent-inner.has-turns { padding-left: 30px; }
+    .agent-inner.has-turns .agent-response-head { margin-left: -30px; }
     .agent-user-turn {
       display: flex;
       align-self: flex-end;
@@ -6775,8 +6749,10 @@
       gap: 5px;
       max-width: min(70%, 590px);
     }
+    /* Reversed: the hidden Copy must not push the label off the bubble's edge. */
     .agent-user-meta {
       display: flex;
+      flex-direction: row-reverse;
       align-items: center;
       gap: 8px;
       padding-right: 3px;
@@ -6854,7 +6830,7 @@
       white-space: nowrap;
     }
     .agent-thought {
-      margin: -8px 0 0 30px;
+      margin: -8px 0 0;
       padding: 0;
       border: 0;
     }
@@ -6878,7 +6854,6 @@
     .agent-workstream {
       display: grid;
       gap: 6px;
-      margin-left: 30px;
     }
     .agent-workstream__head {
       display: flex;
@@ -6970,7 +6945,7 @@
       background: var(--inset);
       font-size: 11px;
     }
-    .agent-workstream .diffcard { position: relative; z-index: 1; margin: 2px 0 3px 18px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); }
+    .agent-workstream .diffcard { position: relative; z-index: 1; width: auto; margin: 2px 0 3px 18px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface-2); }
     .agent-workstream .diff-body { max-height: 170px; overflow: auto; }
     .agent-inner > .seg--text,
     .agent-live-tail > .seg--text {
@@ -7010,16 +6985,10 @@
       font: inherit;
       font-weight: 550;
     }
-    body.agent-cowork-mode .agent-working {
-      margin-left: 30px;
-      padding: 2px 0;
-      color: var(--muted);
-      font-size: 12px;
-      font-style: normal;
-    }
     @media (max-width: 620px) {
       .agent-user-turn { max-width: 88%; }
-      .agent-workstream, .agent-thought, body.agent-cowork-mode .agent-working { margin-left: 0; }
+      body.agent-cowork-mode .agent-inner.has-turns { padding-left: 0; }
+      .agent-inner.has-turns .agent-response-head { margin-left: 0; }
       .agent-response-model { display: none; }
     }
 
@@ -7165,6 +7134,8 @@
     body.roadmap-mode .roadmap-note__who { color: var(--muted); font: 600 11px/1 var(--font-mono); letter-spacing: .06em; text-transform: uppercase; }
     body.roadmap-mode .roadmap-note__answer .roadmap-note__decision { color: var(--accent-2); font-size: 13px; }
     body.roadmap-mode .roadmap-note__status { justify-self: end; margin: 0; color: var(--muted); font-size: 12.5px; }
+    body.roadmap-mode .roadmap-note__actions { display: flex; justify-self: end; gap: 6px; }
+    body.roadmap-mode .roadmap-note__actions .btn { padding: 3px 10px; font-size: 12.5px; }
     body.roadmap-mode .roadmap-note.is-failed .roadmap-note__status { color: var(--warn, #b7791f); }
 
     /* ==================== Learn workspace (November 10 redesign) ====================
@@ -13663,6 +13634,9 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
         on(document, 'selectionchange', scheduleResume);
         on(window, 'blur', release);
         bindSelectionAutoScroll(scroller, () => pointerDown);
+        // The prompt and the waiting messages grow upwards and shorten this
+        // view. No scroll event says so: keep the end in sight for its reader.
+        new ResizeObserver(() => { if (follow.shouldFollow()) follow.settle(true); }).observe(scroller);
       }
       return {
         ...follow, bind, isSelecting,
@@ -17864,7 +17838,12 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
               : el('p', { class: 'roadmap-note__status', text: note.state === 'failed'
                   ? `No answer${note.error ? `: ${note.error}` : ''}. The message still guides the later stages.`
                   : live ? `Waiting: ${name} reads it at the next step.` : 'Waiting: it is read when you resume the draft.' }),
-          ]))) : null,
+            note.state === 'pending' && !chat.lanMirror ? el('div', { class: 'roadmap-note__actions' }, [
+              // Without a running draft the prompt starts a new request instead.
+              live ? el('button', { class: 'btn', type: 'button', 'data-act': 'edit-roadmap-note', text: 'Edit' }) : null,
+              el('button', { class: 'btn', type: 'button', 'data-act': 'cancel-roadmap-note', text: 'Cancel' }),
+            ].filter(Boolean)) : null,
+          ].filter(Boolean)))) : null,
         ].filter(Boolean));
       }
 
@@ -19666,6 +19645,9 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
           handlers.onRestoreRoadmap?.();
         } else if (act === 'scroll-roadmap-draft') {
           root.querySelector('.roadmap-card.is-draft')?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+        } else if (act === 'edit-roadmap-note' || act === 'cancel-roadmap-note') {
+          const note = Chat.withdrawRoadmapNote(Store.getActiveChat()?.id, actBtn.closest('.roadmap-note')?.dataset.noteId);
+          if (note && act === 'edit-roadmap-note') Composer.takeBack(note.text);
         } else if (act === 'cancel-roadmap') {
           handlers.onCancelRoadmap?.();
         } else if (act === 'continue') {
@@ -19999,23 +19981,42 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
           save(chatId, pending(chatId).map(x => x.id === item.id ? { ...x, state: 'pending' } : x));
           reconcile(chatId, result);
         } catch (error) {
-          save(chatId, pending(chatId).map(x => x.id === item.id ? { ...x, state: 'review', error: error.message } : x));
+          await save(chatId, pending(chatId).map(x => x.id === item.id ? { ...x, state: 'review', error: error.message } : x));
+          void check([Store.getChat(chatId)]);
         }
         schedule();
         return true; // Persisted even when delivery is ambiguous; never lose the draft.
       }
+      // Take a message back before the model reads it. The runtime decides: once
+      // it has handed the text over, the message stays and the user is told.
+      async function withdraw(chatId, item, edit = false) {
+        try {
+          const result = await Engine.agentSteerCancel(item.turnId, item.id);
+          if (!result?.ok) throw new Error(result?.error || 'The message could not be withdrawn.');
+        } catch (error) { toast(error.message, 'warn'); void check([Store.getChat(chatId)]); return; }
+        if (edit) Composer.takeBack(item.text);
+        await save(chatId, pending(chatId).filter(x => x.id !== item.id));
+      }
       function reconcile(id, result) {
         const inputs = result?.inputs || [], current = pending(id);
         const next = current.flatMap(item => {
-          if (item.state === 'review') return [item];
           const receipt = String(result?.turnId) === item.turnId ? inputs.find(x => x.id === item.id) : null;
-          if (receipt?.state === 'applied') return [];
+          if (receipt?.state === 'applied' || receipt?.state === 'cancelled') return [];
           if (receipt?.state === item.state) return [item];
-          if (receipt?.state === 'pending' || receipt?.state === 'delivered') return [{ ...item, state: receipt.state }];
+          // The turn still holds it: after a reload or a lost reply it waits again.
+          if (receipt?.state === 'pending' || receipt?.state === 'delivered') return [{ ...item, state: receipt.state, error: undefined }];
+          if (item.state === 'review') return [item];
           return [{ ...item, state: 'review', error: 'The turn ended or delivery is unconfirmed. Check the conversation before sending again.' }];
         });
         // Checking a message that is still waiting changes nothing to save.
         if (next.length !== current.length || next.some((item, index) => item !== current[index])) save(id, next);
+      }
+      async function check(chats) {
+        try {
+          const result = await Engine.agentSteerStatus();
+          if (result?.ok) chats.forEach(chat => chat && reconcile(chat.id, result));
+        } catch { /* Keep receipts visible; no automatic re-dispatch. */ }
+        schedule();
       }
       function schedule() {
         if (timer) return;
@@ -20025,11 +20026,8 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
           const chats = Store.getState().chats.filter(chat => pending(chat.id).some(x => x.state !== 'review'));
           if (!chats.length) return;
           polling = true;
-          try {
-            const result = await Engine.agentSteerStatus();
-            if (result?.ok) chats.forEach(chat => reconcile(chat.id, result));
-          } catch { /* Keep receipts visible; no automatic re-dispatch. */ }
-          finally { polling = false; schedule(); }
+          await check(chats);
+          polling = false; schedule();
         }, 750);
       }
       const WAITING = {
@@ -20037,7 +20035,8 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
         saved: { icon: 'pin', label: 'Saved', hint: 'Kept with this conversation, not sent to the model yet.' },
         review: { icon: 'alert', label: 'Check delivery', hint: 'It may already be in the conversation.' },
       };
-      function waitingRow({ text, state, note, dismiss }) {
+      // edit: back to the prompt. remove: never sent, or an old one put away.
+      function waitingRow({ text, state, note, edit, remove, removeLabel = 'Cancel' }) {
         const { icon, label, hint } = WAITING[state];
         const glyph = el('span', { class: 'followup-queue__icon', 'aria-hidden': 'true' });
         glyph.innerHTML = iconSvg(icon, 15);
@@ -20047,8 +20046,9 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
           button.innerHTML = iconSvg(iconName, 14);
           on(button, 'click', () => run(button)); actions.append(button);
         };
+        if (edit) action('refine', 'Edit', edit);
         action('copy', 'Copy', button => copyTextToClipboard(button, text));
-        if (dismiss) action('close', 'Dismiss', dismiss);
+        if (remove) action('close', removeLabel, remove);
         return el('div', { class: `followup-queue__item is-${state}` }, [glyph,
           el('div', { class: 'followup-queue__body' }, [el('span', { class: 'followup-queue__text', text }),
             note ? el('span', { class: 'followup-queue__note', text: note }) : null]),
@@ -20061,17 +20061,17 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
         if (chat.lanMirror) return chat.waiting.map(item => ({ ...item,
           note: item.state === 'review' ? `Delivery is unconfirmed. Check it on ${chat.clientName}.` : '' }));
         return [
-          ...(chat.pendingContext || []).map(item => ({ id: item.id, state: 'saved', text: item.content, dismiss: () => {
-            if (Chat.isBusy(chat.id)) { toast('Wait for this turn to finish before dismissing saved context.', 'info'); return; }
-            const owner = Store.getChat(chat.id);
-            if (!owner) return;
-            owner.pendingContext = (owner.pendingContext || []).filter(x => x.id !== item.id);
-            Store.persistChatsNow(); render();
-          } })),
+          // The prompt cannot take prepared attachments back, so a message with
+          // files can be cancelled but not edited.
+          ...(chat.pendingContext || []).map(item => ({ id: item.id, state: 'saved', text: item.content,
+            edit: item.attachments?.length ? null : () => { if (Chat.withdraw(chat.id, item.id)) Composer.takeBack(item.content); },
+            remove: () => Chat.withdraw(chat.id, item.id), removeLabel: Chat.isWaiting(chat.id, item.id) ? 'Cancel' : 'Dismiss' })),
           ...pending(chat.id).map(item => item.state === 'review'
             ? { id: item.id, state: 'review', text: item.text, note: item.error || WAITING.review.hint,
-                dismiss: () => save(chat.id, pending(chat.id).filter(x => x.id !== item.id)) }
-            : { id: item.id, state: 'pending', text: item.text }),
+                remove: () => save(chat.id, pending(chat.id).filter(x => x.id !== item.id)), removeLabel: 'Dismiss' }
+            : { id: item.id, state: 'pending', text: item.text,
+                // Not while it is being admitted or is already with the runtime.
+                ...(item.state === 'pending' ? { edit: () => withdraw(chat.id, item, true), remove: () => withdraw(chat.id, item) } : {}) }),
         ];
       }
       let rendered = null;
@@ -20081,7 +20081,7 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
         const items = waitingItems(chat);
         // Unrelated saves must not take the focus, a text selection or the
         // "Copied" confirmation away from a row that did not change.
-        const key = JSON.stringify([chat?.id, items.map(item => [item.id, item.state, item.text, item.note])]);
+        const key = JSON.stringify([chat?.id, items.map(item => [item.id, item.state, item.text, item.note, !!item.remove, item.removeLabel])]);
         if (key === rendered) return;
         rendered = key;
         panel.hidden = !items.length;
@@ -20092,6 +20092,8 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
           Store.acknowledgeSteering(chat, (chat.transcript || '').slice(-262144));
           if (pending(chat.id).length) save(chat.id, pending(chat.id).map(x => ({ ...x, state: 'review', error: 'Recovered context: check delivery before sending again.' })));
         });
+        const recovered = Store.getState().chats.filter(chat => !chat.lanMirror && pending(chat.id).length);
+        if (recovered.length) void check(recovered);
         Store.subscribe('activeChat', render);
         Store.subscribe('chats', render);
         Store.subscribe('streaming', render);
@@ -20168,6 +20170,39 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
         if (turn.phase === 'text') Store.getChatAbort(chatId)?.abort('steering');
         toast(turn.phase === 'media' ? 'Context saved for after the current image/video operation.' : 'Context added to this turn.', 'info');
         return true;
+      }
+      // Takes a waiting message back. Nothing is awaited here or in takeSteering,
+      // so a message is either still waiting or already part of the conversation.
+      function withdraw(chatId, id) {
+        const chat = Store.getChat(chatId), turn = turns.get(chatId);
+        if (!chat?.pendingContext?.some(message => message.id === id)) return false;
+        if (turn) turn.pending = turn.pending.filter(message => message.id !== id);
+        Store.setChatMeta(chatId, { pendingContext: chat.pendingContext.filter(message => message.id !== id) });
+        Store.persistChatsNow();
+        Steering.render();
+        return true;
+      }
+      // The same for a Learn message: it waits until a request carries it.
+      const notesBeingRead = new Set();
+      function withdrawRoadmapNote(chatId, id) {
+        const chat = Store.getChat(chatId);
+        const note = chat?.roadmapNotes?.find(item => item.id === id && item.state === 'pending');
+        if (!note || chat.lanMirror) return null;
+        if (notesBeingRead.has(id)) { toast('The model is already reading this message.', 'warn'); return null; }
+        Store.setChatMeta(chatId, { roadmapNotes: chat.roadmapNotes.filter(item => item !== note) });
+        Store.persistChatsNow();
+        if (Store.getActiveChat()?.id === chatId) Messages.renderChat(Store.getChat(chatId));
+        return note;
+      }
+      // The running answer will read it. Anything else is only kept with the chat.
+      function isWaiting(chatId, id) {
+        const turn = turns.get(chatId);
+        return !!turn && !turn.cancelled && turn.pending.some(message => message.id === id);
+      }
+      function closeTurn(chatId, turn) {
+        if (!turn || turns.get(chatId) !== turn) return;
+        turns.delete(chatId);
+        Steering.render();
       }
       function takeSteering(chatId) {
         const turn = turns.get(chatId), chat = Store.getChat(chatId);
@@ -23328,7 +23363,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         Messages.announce(result.finishReason === 'aborted' ? 'Response interrupted' : 'Response completed');
         if (liveTurn && !liveTurn.cancelled && liveTurn.pending.length && !result.error)
           await runAssistantReply(chatId, userMsgId, settings);
-        else if (turns.get(chatId) === liveTurn) turns.delete(chatId);
+        else closeTurn(chatId, liveTurn);
       }
 
       async function completeRoadmapValidatedObject({ messages, label, normalize, onRetry, complete }) {
@@ -23519,6 +23554,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           const draft = currentRoadmap || (build ? roadmapDraftPreview(build)?.roadmap : null);
           const writtenStageIds = currentRoadmap ? currentRoadmap.stages.map(stage => stage.id) : (build?.stages || []).map(stage => stage.id);
           answeringNotes = true;
+          pending.forEach(note => notesBeingRead.add(note.id));
           try {
             const reply = await complete({
               label: pending.length === 1 ? 'Answering your message' : `Answering your ${pending.length} messages`,
@@ -23539,7 +23575,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
             const ids = new Set(pending.map(note => note.id));
             await patchNotes(note => ids.has(note.id) ? { ...note, state: 'failed', error: String(cause?.message || cause).slice(0, 400) } : null);
             toast(`${modelName} could not answer: the roadmap continues and your message remains as guidance.`, 'warn');
-          } finally { answeringNotes = false; }
+          } finally { answeringNotes = false; pending.forEach(note => notesBeingRead.delete(note.id)); }
         };
         const beforePhase = async () => {
           await answerLearnerNotes();
@@ -23890,7 +23926,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
               : 'Roadmap generation failed');
           if (liveTurn && !liveTurn.cancelled && liveTurn.pending.length && controller.signal.reason === 'steering')
             await runRoadmapReply(chatId, userMsgId, lockedSettings);
-          else if (turns.get(chatId) === liveTurn) turns.delete(chatId);
+          else closeTurn(chatId, liveTurn);
         }
       }
 
@@ -24138,7 +24174,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           );
           if (liveTurn && !liveTurn.cancelled && liveTurn.pending.length && !error) {
             await runAssistantReply(chatId, userMsgId, settings);
-          } else if (turns.get(chatId) === liveTurn) turns.delete(chatId);
+          } else closeTurn(chatId, liveTurn);
         }
       }
 
@@ -24549,7 +24585,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         try { requestSaved = await Store.persistChatsNow(); }
         finally { if (Store.getChatAbort(chat.id) === saveController) Store.setChatStreaming(chat.id, null); }
         if (!requestSaved) {
-          if (turns.get(chat.id) === preflightTurn) turns.delete(chat.id);
+          closeTurn(chat.id, preflightTurn);
           toast(Store.persistenceMessage(), 'error');
           return false;
         }
@@ -24668,7 +24704,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
       }
 
       return {
-        sendMessage, steer, isBusy, abortStream, restorePreviousRoadmap, regenerateLast, handleSlashCommand, isResearching,
+        sendMessage, steer, withdraw, withdrawRoadmapNote, isWaiting, isBusy, abortStream, restorePreviousRoadmap, regenerateLast, handleSlashCommand, isResearching,
         researchRunLimits,
         tutorHistory,
         tutorFormattingProtocols: () => [CHAT_EXPLANATION_STYLE_PROTOCOL, CHAT_MATH_OUTPUT_PROTOCOL].join('\n\n'),
@@ -25688,6 +25724,18 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           : 'Read-only · conversations of LAN clients appear here';
       }
 
+      // A message returns to the prompt, to be edited or because it was not
+      // accepted. It goes ahead of what is being written and the caret follows.
+      function takeBack(text) {
+        const draft = input.value.trim() ? input.value : '';
+        const caret = draft && document.activeElement === input ? input.selectionStart + text.length + 2 : text.length;
+        input.value = draft ? `${text}\n\n${draft}` : text;
+        autogrow();
+        if (curMode === 'roadmap') setRoadmapComposerPinned(true);
+        focusComposerInput();
+        input.setSelectionRange(caret, caret);
+      }
+
       function setRoadmapComposerPinned(pinned) {
         roadmapComposerFooter?.classList.toggle('is-roadmap-composer-pinned', !!pinned);
         roadmapComposerPeek?.setAttribute('aria-expanded', String(!!pinned));
@@ -25743,10 +25791,13 @@ Choose however many stages, branches, and topics the subject actually warrants; 
               if (!attachments || Store.getActiveChat()?.id !== chatId) return;
               prompt = [text || 'Use this additional context.', ...attachments.map(a => a.content || a.name)].join('\n\n');
             }
+            // The prompt is free for the next message at once; AgentView keeps
+            // the order. Text typed next to files stays until they are accepted.
+            if (!hasFiles) { input.value = ''; autogrow(); }
             if (await AgentView.steer(prompt)) {
               if (Store.getActiveChat()?.id === submittedChatId) consumePreparedAttachments(attachments);
-              clearSubmittedDraft();
-            }
+              if (hasFiles) clearSubmittedDraft();
+            } else if (!hasFiles) takeBack(text);
             return;
           }
           const rsaArmed = Store.getSettings().rsaMode === 'on';
@@ -25809,7 +25860,8 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           return;
         }
         if (aid && Chat.isBusy(aid) && !hasFiles) {
-          if (await Chat.steer(text, { chatId: aid })) { input.value = ''; autogrow(); }
+          input.value = ''; autogrow();
+          if (!await Chat.steer(text, { chatId: aid })) takeBack(text);
           return;
         }
         if (!hasFiles && /^\/remote\b/i.test(text)) {
@@ -29363,7 +29415,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
       }
 
       return {
-        mount, setMode, setAgentBusy, setQuestionMode, setThinkingLevel, isQuestionMode: () => questionMode,
+        mount, setMode, setAgentBusy, setQuestionMode, setThinkingLevel, takeBack, isQuestionMode: () => questionMode,
         invalidateUserSkills, openDesignGallery, buildDesignGalleryInline, refreshDesignBrief: renderDesignBriefGalleries, prepareDesignSystem,
         showPlanActions, hidePlanActions, onAgentTurnIdle, gsaRecoverStuck, gsaAbortStuck, stopGsaLoop, resetPipeRunState, currentGsaPhase,
         startWorkflow, workflowSnapshot, pauseWorkflow, resumeWorkflow, stopWorkflow, setGsaLoop,
@@ -32345,6 +32397,11 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           body: JSON.stringify({ text, expectedTurnId: String(expectedTurnId), inputId }) });
         return r.json();
       }
+      async function agentSteerCancel(expectedTurnId, inputId) {
+        const r = await apiFetch('/api/agent/steer/cancel', { method: 'POST', headers: H,
+          body: JSON.stringify({ expectedTurnId: String(expectedTurnId), inputId }) });
+        return r.json();
+      }
       async function agentSteerStatus() {
         const r = await apiFetch('/api/agent/steer/status', { method: 'POST', headers: H, body: '{}' });
         return r.json();
@@ -32753,7 +32810,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         return r.json();
       }
 
-      return { apiUrl, designPreviewUrl, status, doctor, diagnostics, updatesCheck, updatesRun, setIogpuWiredLimit, tasks, task, logs, start, stop, cancelLaunch, agentSend, agentSteer, agentSteerStatus, agentInterrupt, agentPoll, designSession, designEvents, designState, designArtifacts, designClean, designImport, fsList, fsMkdir, setupDs4, setupLaguna, setupContent, setWebDir, webSearch, webRead, httpProbe, ggufs, qwenVariants, stopModelDownload, openModelFolder, deleteModelPartials, engineCheckouts, setEngineCheckout, designSystems, userSkills, userSkillGet, userSkillSave, userSkillDelete, gsaStart, gsaTools, gsaToolsInstall, gsaPhase, rsaStart, rsaPhase, setLan, setHttpPort, remoteStatus, remoteControl, remoteChatGet, remoteChatPut, lanClientChatsGet, lanClientChatsPut, getStore, putStore, wipe };
+      return { apiUrl, designPreviewUrl, status, doctor, diagnostics, updatesCheck, updatesRun, setIogpuWiredLimit, tasks, task, logs, start, stop, cancelLaunch, agentSend, agentSteer, agentSteerCancel, agentSteerStatus, agentInterrupt, agentPoll, designSession, designEvents, designState, designArtifacts, designClean, designImport, fsList, fsMkdir, setupDs4, setupLaguna, setupContent, setWebDir, webSearch, webRead, httpProbe, ggufs, qwenVariants, stopModelDownload, openModelFolder, deleteModelPartials, engineCheckouts, setEngineCheckout, designSystems, userSkills, userSkillGet, userSkillSave, userSkillDelete, gsaStart, gsaTools, gsaToolsInstall, gsaPhase, rsaStart, rsaPhase, setLan, setHttpPort, remoteStatus, remoteControl, remoteChatGet, remoteChatPut, lanClientChatsGet, lanClientChatsPut, getStore, putStore, wipe };
     })();
 
     /* ==================== Remote LAN chat ==================== */
@@ -33587,44 +33644,46 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         if (fresh && st.state === 'prefill' && st.prefillTotal > 0) {
           const pct = Math.min(100, Math.round(100 * (st.prefillDone || 0) / st.prefillTotal));
           const tps = st.prefillTps || 0;
-          return `prefill ${pct}% · ${tps >= 100 ? Math.round(tps) : tps.toFixed(1)} tok/s`;
+          return `Reading context · ${pct}% · ${tps >= 100 ? Math.round(tps) : tps.toFixed(1)} tok/s`;
         }
         if (fresh && (st.state === 'generating' || st.state === 'compacting') && (st.genTps || 0) > 0) {
-          return `${st.state === 'compacting' ? 'compacting' : 'decode'} ${st.genTps.toFixed(1)} tok/s · ${st.generated} token`;
+          return `${st.state === 'compacting' ? 'Compacting context' : 'Writing'} · ${st.genTps.toFixed(1)} tok/s · ${st.generated} tokens`;
         }
         const building = toolBuildStatus;
         if (viewMode === 'design' && building && performance.now() - building.at < 45_000) {
           const name = String(building.name || '').trim();
           const bytes = Math.max(0, Number(building.bytes) || 0);
-          return `building ${name || 'tool call'} · ${bytes} byte buffered`;
+          return `Preparing ${name || 'a tool call'} · ${fmtFileSize(bytes)}`;
         }
-        return viewMode === 'design' ? 'The design agent is working' : viewMode === 'cowork' ? 'Cowork is working' : 'The agent is working';
+        return 'Working';
       }
 
-      // Two rows: the live stats label on top; below it "Time elapsed · X"
-      // in the SAME font, with the active-skill chip beside it.
+      // "state · figures": the state is what the eye needs, the rest is detail.
+      function paintAgentWorking(row) {
+        const [state, ...figures] = agentWorkingLabel().split(' · ');
+        const elapsed = displayedElapsed() ? formatElapsed(displayedElapsed()) : '';
+        row.querySelector('.agent-working__label').textContent = state;
+        row.querySelector('.agent-elapsed--live').textContent = elapsed;
+        row.querySelector('.agent-working__detail').textContent = (elapsed && figures.length ? ' · ' : '') + figures.join(' · ');
+        row.classList.toggle('is-silent', !!Store.getChat(convId)?.clientSilent);
+      }
+
       function buildAgentWorking() {
-        const elt = el('div', { class: 'agent-working' });
-        const head = el('div', {}, [el('span', { class: 'agent-working__label', text: agentWorkingLabel() })]);
+        const elt = el('div', { class: 'agent-working' }, [
+          el('span', { class: 'agent-working__label' }),
+          el('span', {}, [el('span', { class: 'agent-elapsed--live', title: 'Time elapsed' }), el('span', { class: 'agent-working__detail' })]),
+        ]);
+        paintAgentWorking(elt);
+        const chip = skillChipText();
+        if (chip) elt.append(el('span', { class: 'agent-skill-chip', text: chip }));
         // A mirrored conversation's files are on its client's computer.
         if (AgentIde.canOpen() && !Store.getChat(convId)?.lanMirror) {
           const ide = el('button', { type: 'button', class: 'agent-working__ide',
             title: viewMode === 'design' ? 'Watch the code and the design build live in the IDE' : 'Watch the files being written live in the IDE' });
           ide.innerHTML = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"/></svg><span>Open in IDE to see it live</span>';
           on(ide, 'click', () => AgentIde.open());
-          head.append(ide);
+          elt.append(ide);
         }
-        elt.append(head);
-        const sub = el('div', { class: 'agent-working__sub' });
-        if (displayedElapsed()) {
-          sub.append(el('span', {
-            class: 'agent-elapsed--live',
-            text: `Time elapsed · ${formatElapsed(displayedElapsed())}`,
-          }));
-        }
-        const chip = skillChipText();
-        if (chip) sub.append(el('span', { class: 'agent-skill-chip', text: chip }));
-        if (sub.childNodes.length) elt.append(sub);
         return elt;
       }
 
@@ -33632,10 +33691,8 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         if (agentFollow.deferRender()) return;
         clearStaleWorkingFooter();
         if (!displayedElapsed()) return;
-        const txt = `Time elapsed · ${formatElapsed(displayedElapsed())}`;
         const responseStatus = liveResponseStatus();
-        view?.querySelectorAll('.agent-elapsed--live').forEach((node) => { node.textContent = txt; });
-        view?.querySelectorAll('.agent-working__label').forEach((node) => { node.textContent = agentWorkingLabel(); });
+        view?.querySelectorAll('.agent-working').forEach(paintAgentWorking);
         view?.querySelectorAll('.agent-response-status.is-live').forEach((node) => { node.textContent = responseStatus; });
         const chip = skillChipText();
         view?.querySelectorAll('.agent-skill-chip').forEach((node) => { if (chip) node.textContent = chip; });
@@ -35103,8 +35160,14 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         return response;
       }
 
-      async function steer(prompt) {
+      // One at a time: messages sent in quick succession reach the runtime in
+      // the order they were written.
+      let steerTail = Promise.resolve();
+      function steer(prompt) {
         const id = convId, serial = sendSerial;
+        return steerTail = steerTail.then(() => admitContext(prompt, id, serial));
+      }
+      async function admitContext(prompt, id, serial) {
         if (!working || id !== liveConvId || Store.getActiveChat()?.id !== id) {
           toast('Context belongs to the conversation that is currently running. Your draft has been kept.', 'warn');
           return false;
@@ -35837,6 +35900,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         } else {
           setComposerRaised(false);
         }
+        inner.classList.toggle('has-turns', hasContent || pendingForThis);
 
         clearLiveTail();
         const todoCards = []; // only the last todo_write is the "live" card

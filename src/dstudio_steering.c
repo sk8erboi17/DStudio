@@ -6,7 +6,7 @@
 typedef struct { char id[65]; char *text; int state; } steer_input;
 static struct {
     char key[65]; unsigned long long turn; int open, count;
-    steer_input inputs[128]; /* state: 0 pending, 1 delivered, 2 appended */
+    steer_input inputs[128]; /* state: 0 pending, 1 delivered, 2 appended, 3 cancelled */
 } g_steer;
 
 static void steer_prepare(void) {
@@ -43,37 +43,50 @@ static void api_steer_status(int fd) {
         json_dyn_puts(&b, "{\"id\":"); json_dyn_put_escaped(&b, g_steer.inputs[i].id);
         json_dyn_puts(&b, ",\"state\":");
         json_dyn_put_escaped(&b, g_steer.inputs[i].state == 2 ? "applied" :
-            !active ? "unconfirmed" : g_steer.inputs[i].state == 1 ? "delivered" : "pending");
+            g_steer.inputs[i].state == 3 ? "cancelled" : !active ? "unconfirmed" : g_steer.inputs[i].state == 1 ? "delivered" : "pending");
         json_dyn_puts(&b, "}");
     }
     json_dyn_puts(&b, "]}"); send_json(fd, "200 OK", b.ptr); free(b.ptr);
 }
 
-static void api_steer(int fd, const char *body) {
-    dtg_json_token tokens[32]; char err[256] = "invalid steering request";
-    char turn[32], id[65], text[16385];
+/* Parses a request about one input of the active turn. `text` may be NULL when
+ * the operation carries none. Replies and returns 0 when it is not acceptable. */
+static int steer_request(int fd, const char *body, char id[65], char *text, size_t text_cap,
+                         const char *inactive) {
+    dtg_json_token tokens[32]; char turn[32], err[256] = "invalid steering request";
     int n = dtg_json_validate_complete(body, '{', err, sizeof err)
         ? dtg_json_tokenize(body, strlen(body), tokens, 32) : -1;
     if (n < 1 ||
         !dtg_json_object_string(body,tokens,n,0,"expectedTurnId",turn,sizeof turn,1,err,sizeof err) ||
-        !dtg_json_object_string(body,tokens,n,0,"inputId",id,sizeof id,1,err,sizeof err) ||
-        !dtg_json_object_string(body,tokens,n,0,"text",text,sizeof text,1,err,sizeof err) ||
-        !dtg_id_valid(id) || !text[0]) {
-        dtg_api_error(fd, "400 Bad Request", err); return;
+        !dtg_json_object_string(body,tokens,n,0,"inputId",id,65,1,err,sizeof err) ||
+        (text && !dtg_json_object_string(body,tokens,n,0,"text",text,text_cap,1,err,sizeof err)) ||
+        !dtg_id_valid(id) || (text && !text[0])) {
+        dtg_api_error(fd, "400 Bad Request", err); return 0;
     }
     char actual[32]; snprintf(actual, sizeof actual, "%llu", g_steer.turn);
-    if (strcmp(actual, turn) || !steer_active()) {
-        dtg_api_error(fd, "409 Conflict", "This turn is no longer active. Your context was not sent."); return;
-    }
+    if (strcmp(actual, turn) || !steer_active()) { dtg_api_error(fd, "409 Conflict", inactive); return 0; }
+    return 1;
+}
+
+static steer_input *steer_find(const char *id) {
+    for (int i = 0; i < g_steer.count; i++) if (!strcmp(g_steer.inputs[i].id, id)) return &g_steer.inputs[i];
+    return NULL;
+}
+
+static void api_steer(int fd, const char *body) {
+    char id[65], text[16385];
+    if (!steer_request(fd, body, id, text, sizeof text,
+                       "This turn is no longer active. Your context was not sent.")) return;
     /* Idempotent acknowledgement, never a second append on a retried request. */
-    for (int i = 0; i < g_steer.count; i++) if (!strcmp(g_steer.inputs[i].id, id)) {
-        if (strcmp(g_steer.inputs[i].text, text)) dtg_api_error(fd, "409 Conflict", "Input ID already has different content");
+    steer_input *known = steer_find(id);
+    if (known) {
+        if (known->state == 3 || strcmp(known->text, text)) dtg_api_error(fd, "409 Conflict", "Input ID already has different content");
         else api_steer_status(fd);
         return;
     }
     if (!g_steer.open) { dtg_api_error(fd, "409 Conflict", "The runtime has closed this turn. Your context was not sent."); return; }
     int pending = 0;
-    for (int i = 0; i < g_steer.count; i++) pending += g_steer.inputs[i].state != 2;
+    for (int i = 0; i < g_steer.count; i++) pending += g_steer.inputs[i].state < 2;
     if (pending >= 16 || g_steer.count == 128) {
         dtg_api_error(fd, "429 Too Many Requests", "Context limit reached (16 pending / 128 per turn)."); return;
     }
@@ -81,6 +94,22 @@ static void api_steer(int fd, const char *body) {
     if (!copy) { dtg_api_error(fd, "500 Internal Server Error", "Cannot retain context"); return; }
     steer_input *item = &g_steer.inputs[g_steer.count++];
     snprintf(item->id, sizeof item->id, "%s", id); item->text = copy; item->state = 0;
+    api_steer_status(fd);
+}
+
+/* Withdraw an input the inference owner has not pulled. This and the pull run on
+ * the HTTP owner, one request at a time: an input is either still pending here
+ * or already handed over, so "cancelled" is never the answer for text the model
+ * receives. Repeating the request after a lost reply gives the same answer. */
+static void api_steer_cancel(int fd, const char *body) {
+    char id[65];
+    if (!steer_request(fd, body, id, NULL, 0, "This turn is no longer active. The message was not withdrawn.")) return;
+    steer_input *item = steer_find(id);
+    if (!item) { dtg_api_error(fd, "404 Not Found", "This message is not waiting in the current turn."); return; }
+    if (item->state == 1 || item->state == 2) {
+        dtg_api_error(fd, "409 Conflict", "The model has already received this message."); return;
+    }
+    free(item->text); item->text = NULL; item->state = 3;
     api_steer_status(fd);
 }
 
@@ -104,7 +133,7 @@ static void api_steer_pull(int fd, const char *body) {
     }
     if (turn != g_steer.turn || !steer_active()) { send_text(fd,"409 Conflict","stale",0); return; }
     if (ack) {
-        if (ack > (unsigned)g_steer.count || !g_steer.inputs[ack-1].state) {
+        if (ack > (unsigned)g_steer.count || !g_steer.inputs[ack-1].state || g_steer.inputs[ack-1].state == 3) {
             send_text(fd,"409 Conflict","invalid acknowledgement",0); return;
         }
         steer_input *item = &g_steer.inputs[ack-1];
@@ -122,7 +151,7 @@ static void api_steer_pull(int fd, const char *body) {
             agent_buf_append(receipt, (size_t)n);
         }
     }
-    for (int i = 0; i < g_steer.count; i++) if (g_steer.inputs[i].state != 2) {
+    for (int i = 0; i < g_steer.count; i++) if (g_steer.inputs[i].state < 2) {
         if (g_steer.inputs[i].state == 1) { send_text(fd,"409 Conflict","delivery unconfirmed",0); return; }
         json_dyn_buf b = {0};
         if (!json_dyn_printf(&b, "%d\n%s", i+1, g_steer.inputs[i].text)) {

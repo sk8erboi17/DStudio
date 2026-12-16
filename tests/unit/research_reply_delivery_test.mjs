@@ -7,12 +7,12 @@ const html = fs.readFileSync('web/index.html', 'utf8');
 const start = html.indexOf('      async function runAssistantReply(');
 const end = html.indexOf('      function renderChatIfActive(', start);
 const replySource = html.slice(start, end);
-const steeringStart = html.indexOf('      function takeSteering(');
+const steeringStart = html.indexOf('      function withdraw(');
 const steeringEnd = html.indexOf('      function attachmentContextForModel(', steeringStart);
 const steeringSource = html.slice(steeringStart, steeringEnd);
 const query = 'Compare the sources in at most 80 words';
 const answer = 'The sources disagree on guest inclusion [F1][F2].';
-let chat, streaming, rendered, committed, inferenceCalls, engineStarts, announcements, request, persisted;
+let shown, chat, streaming, rendered, committed, inferenceCalls, engineStarts, announcements, request, persisted;
 const turns = new Map();
 const noop = () => {};
 const view = { setContent: text => { rendered = text; }, finalize: noop, setActivity: noop, appendReasoning: noop };
@@ -22,6 +22,7 @@ const Store = {
   mkMessage: (role, content) => ({ id: 'answer', role, content }),
   appendMessage: (_id, message) => chat.messages.push(message),
   setChatStreaming: (_id, controller) => { streaming = controller; },
+  setChatMeta: (_id, fields) => Object.assign(chat, fields),
   persistChatsNow: () => { persisted++; return true; },
   patchMessage: (_id, msgId, fields) => Object.assign(chat.messages.find(m => m.id === msgId), fields),
   commitMessage: (_id, msgId, fields) => { committed = fields; Object.assign(chat.messages.find(m => m.id === msgId), fields); },
@@ -36,7 +37,7 @@ const Api = {
   async *streamChat(req) { request = req; inferenceCalls++; yield { type: 'content', text: 'Ordinary streamed reply' }; yield { type: 'finish', reason: 'stop' }; },
 };
 const bindings = {
-  Store, Messages, Api, turns, Steering: { render: noop },
+  Store, Messages, Api, turns, Steering: { render: () => { shown = (chat.pendingContext || []).map(m => [m.id, isWaiting('chat', m.id)]); } },
   Switcher: { ensureChatReady: async () => { engineStarts++; return {}; } },
   noopAssistantView: () => view, assistantInitialActivity: () => '',
   createContentHoldback: () => ({ push: content => ({ content }), flush: () => ({}) }),
@@ -49,7 +50,7 @@ const bindings = {
   researchReportFilename: () => 'research.md', openGeneratedFilesCanvas: noop,
   webQueryForMessage: message => message.content,
 };
-const runReply = new Function(...Object.keys(bindings), `${runtime}\nbuildHistory = testBuildHistory;\n${steeringSource}\n${replySource}\nreturn runAssistantReply;`)(...Object.values(bindings));
+const { runReply, withdraw, isWaiting } = new Function(...Object.keys(bindings), `${runtime}\nbuildHistory = testBuildHistory;\n${steeringSource}\n${replySource}\nreturn { runReply: runAssistantReply, withdraw, isWaiting };`)(...Object.values(bindings));
 function reset(web) {
   streaming = null; rendered = null; committed = null; inferenceCalls = 0; engineStarts = 0; announcements = [];
   request = null; persisted = 0; turns.clear();
@@ -111,4 +112,28 @@ assert.equal(committed.content, answer);
 assert.equal(inferenceCalls, 0);
 assert.equal(chat.messages.filter(m => m.id === context.id).length, 0);
 assert.deepEqual(chat.pendingContext, [context], 'cancelled/unconfirmed context remains available for recovery');
+// Two messages wait for this turn and one is withdrawn before it is read.
+reset(undefined);
+const kept = { id: 'kept', role: 'user', content: 'Keep the table short.' }, dropped = { id: 'dropped', role: 'user', content: 'Add ten more rows.' };
+chat.pendingContext = [dropped, kept];
+turns.set('chat', { id: 'live-turn', pending: [dropped, kept], cancelled: false });
+assert.equal(withdraw('chat', 'dropped'), true);
+assert.equal(withdraw('chat', 'dropped'), false, 'a second click changes nothing');
+await runReply('chat', 'question', {});
+assert.equal(request.messages.at(-1).content, kept.content);
+assert.equal(request.messages.some(m => m.content === dropped.content), false, 'a withdrawn message never reaches the model');
+assert.deepEqual(chat.messages.filter(m => m.role === 'user').map(m => m.id), ['question', 'kept']);
+assert.deepEqual(chat.pendingContext, []);
+assert.deepEqual(shown, [], 'nothing is listed as waiting once the answer is complete');
+assert.equal(withdraw('chat', 'kept'), false, 'a message already in the conversation cannot be withdrawn');
+// Only what the running answer will read is waiting; the list is drawn again
+// when the turn closes without reading it.
+reset(reviewed);
+chat.pendingContext = [dropped, kept];
+const stopped = { id: 'stopped-turn', pending: [kept], cancelled: false };
+turns.set('chat', stopped);
+assert.deepEqual([isWaiting('chat', 'dropped'), isWaiting('chat', 'kept')], [false, true]);
+stopped.cancelled = true;
+await runReply('chat', 'question', {});
+assert.deepEqual(shown, [['dropped', false], ['kept', false]], 'a stopped turn leaves its messages saved, not waiting');
 console.log('research_reply_delivery: exact reviewed bytes, incomplete status, no second inference, ordinary Chat/Search and real steering dequeue/provenance preserved (simulated model)');

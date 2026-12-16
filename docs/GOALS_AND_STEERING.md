@@ -18,8 +18,18 @@ and [persistent goals](https://learn.chatgpt.com/use-cases/follow-goals).
   context is applied before the answer, rather than changing an already-issued
   web request. Running image/video operations finish before further context is
   processed; their outputs are preserved.
+- Several messages can wait at once. They are listed on the prompt's top edge in
+  the order they were written, and the prompt is free for the next one
+  immediately. If a message is not accepted, its text returns to the prompt.
+- Until the model reads a waiting message you can cancel it or edit it. Edit
+  takes it out of the queue and back to the prompt, ahead of any draft, so the
+  model cannot read the old text while you correct it; sending it again puts it
+  last. A message already handed to the model has no such action. In Learn the
+  same two actions are under the message itself. A Chat message with attached
+  files can be cancelled but not edited.
 - Native inputs show as pending until the inference owner acknowledges append.
-  On cancellation, reload, or ambiguous delivery, retained input needs review;
+  On cancellation or ambiguous delivery, retained input needs review. After a
+  reload it waits again only if the running turn still reports it as waiting;
   DStudio never silently submits it as a new task. At a closed/idle native turn,
   steering is rejected and the draft is retained.
 
@@ -46,6 +56,14 @@ The HTTP owner admits at most 16 outstanding inputs, 128 total per turn, with
 16 KiB per input. Reusing an ID with identical content is idempotent; different
 content, a stale turn, cancellation or a closed admission window is rejected.
 No model/session/workspace override is allowed through this operation.
+
+`POST /api/agent/steer/cancel` requires `expectedTurnId` and `inputId` and
+withdraws an input the inference owner has not pulled. The same HTTP owner
+answers the pull, one request at a time, so an input is either withdrawn or
+delivered, never both. Repeating the request gives the same answer; its ID
+cannot be admitted again. It returns 409 once the input was handed over or the
+turn is no longer active, and 404 for an unknown input. Withdrawn inputs free a
+place among the 16 outstanding ones but count toward the 128 of the turn.
 
 The inference owner pulls text between completed rounds. A closing pull seals
 admission before replying if no input is pending; otherwise it returns the
@@ -99,6 +117,7 @@ Verification entry points (no model weights):
 make test-goal test-steering
 make test-task-graph-unit test-task-graph-http
 make test-steering-patch test-steering-runtime
+make test-ui-waiting-messages test-ui-learn-notes
 node tests/browser/ui_agent_design_playwright_test.mjs
 DSTUDIO_TEST_BROWSER=webkit node tests/browser/ui_agent_design_playwright_test.mjs
 node tests/browser/ui_roadmap_playwright_test.mjs
@@ -107,7 +126,9 @@ make test-design-runtime test-remote-utf8
 
 The transport test executes native HTTP admission plus the production runtime
 client in another process: FIFO, append-before-ACK, duplicate/stale/type/bounds
-rejection, close/admission race and cancellation. The runtime test executes
+rejection, close/admission race, withdrawal before delivery and cancellation.
+The waiting-messages test drives the prompt, queue and layout in WebKit and
+Chromium with a simulated engine and admission. The runtime test executes
 actual Agent/Cowork/Design binaries and filesystem tools with deterministic
 model frames: one turn, three model rounds, two context additions, no duplicate
 tool effect. Goal tests execute the native scheduler and durable replay with

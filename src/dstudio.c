@@ -11696,6 +11696,7 @@ static int route_post_api(int fd, const char *path, const char *body) {
     }
     if (!strcmp(path, "/api/start/cancel")) { api_launch_cancel(fd, body); return 200; }
     if (!strcmp(path, "/api/agent/steer")) { api_steer(fd, body); return 200; }
+    if (!strcmp(path, "/api/agent/steer/cancel")) { api_steer_cancel(fd, body); return 200; }
     if (!strcmp(path, "/api/agent/steer/status")) { api_steer_status(fd); return 200; }
     if (!strcmp(path, "/api/agent/steer/pull")) { api_steer_pull(fd, body); return 200; }
     if (path_eq_clean(path, "/api/pdf/evidence")) { api_pdf_evidence(fd, body); return 200; }

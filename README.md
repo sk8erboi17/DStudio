@@ -823,7 +823,8 @@ actions. It plans; it does not build.
 **Adding context while working.** In Agent, Cowork and Design, sending while a
 turn runs adds context to the **current turn** after the current model/tool
 round; it does not press Stop or repeat an executed tool. Chat keeps the partial
-answer and continues with the new context.
+answer and continues with the new context. Several messages can wait above the
+prompt; until the model reads one you can edit or cancel it.
 
 **Goals.** In Agent, `/goal <objective>` keeps working across turns towards one
 saved objective (default limit **8 turns**, no default elapsed-time cutoff).

@@ -42,11 +42,16 @@ static const char *boundary(char command) {
         }
     }
 }
-static const char *admit(const char *body) {
+static const char *call(void (*api)(int, const char *), const char *body) {
     int sockets[2]; assert(socketpair(AF_UNIX,SOCK_STREAM,0,sockets) == 0);
-    api_steer(sockets[0],body); close(sockets[0]);
+    api(sockets[0],body); close(sockets[0]);
     static char response[32768]; ssize_t n = read(sockets[1],response,sizeof response-1);
     assert(n > 0); response[n] = 0; close(sockets[1]); return response;
+}
+static const char *admit(const char *body) { return call(api_steer,body); }
+static const char *withdraw(const char *id) {
+    char body[256]; snprintf(body,sizeof body,"{\"expectedTurnId\":\"%llu\",\"inputId\":\"%s\"}",g_steer.turn,id);
+    return call(api_steer_cancel,body);
 }
 
 int main(void) {
@@ -77,21 +82,45 @@ int main(void) {
     assert(strstr(admit(first),"200 OK"));
     assert(!strcmp(boundary('N'),"41:Use blue, not red|")); /* No duplicate append. */
     assert(!strstr(strstr(g_abuf,receipt)+strlen(receipt),receipt));
+    /* The model already has the first input: it cannot be withdrawn any more. */
+    assert(strstr(withdraw("first"),"409 Conflict") && g_steer.inputs[0].state == 2);
+    assert(strstr(withdraw("never-admitted"),"404 Not Found"));
+    assert(strstr(call(api_steer_cancel,"{\"expectedTurnId\":\"40\",\"inputId\":\"first\"}"),"409 Conflict"));
+    assert(strstr(call(api_steer_cancel,"{\"expectedTurnId\":\"41\"}"),"400 Bad Request"));
+    /* Of three waiting inputs the middle one is withdrawn: the runtime receives
+     * the other two in order, and the withdrawn text reaches neither the model
+     * nor the transcript. */
+    const char *dropped = "{\"expectedTurnId\":\"41\",\"inputId\":\"b\",\"text\":\"drop me\"}";
+    assert(strstr(admit("{\"expectedTurnId\":\"41\",\"inputId\":\"a\",\"text\":\"keep one\"}"),"200 OK"));
+    assert(strstr(admit(dropped),"200 OK"));
+    assert(strstr(admit("{\"expectedTurnId\":\"41\",\"inputId\":\"c\",\"text\":\"keep two\"}"),"200 OK"));
+    assert(strstr(withdraw("b"),"{\"id\":\"b\",\"state\":\"cancelled\"}"));
+    assert(strstr(withdraw("b"),"200 OK"));            /* Repeated after a lost reply. */
+    assert(strstr(admit(dropped),"409 Conflict"));     /* A late retry cannot revive it. */
+    assert(!strcmp(boundary('N'),"41:Use blue, not red|keep one|keep two|"));
+    assert(!strstr(g_abuf,"drop me") && strstr(g_abuf,"keep two"));
+    assert(strstr(withdraw("c"),"409 Conflict"));
     for (int i = 0; i < 16; i++) {
         char body[256]; snprintf(body,sizeof body,"{\"expectedTurnId\":\"41\",\"inputId\":\"input-%d\",\"text\":\"context-%d\"}",i,i);
         assert(strstr(admit(body),"200 OK"));
     }
     assert(strstr(admit("{\"expectedTurnId\":\"41\",\"inputId\":\"overflow\",\"text\":\"no\"}"),"429 Too Many Requests"));
-    assert(strstr(boundary('F'),"context-0|context-1|context-2|"));
+    /* Withdrawing makes room in a full queue. */
+    assert(strstr(withdraw("input-3"),"200 OK"));
+    assert(strstr(admit("{\"expectedTurnId\":\"41\",\"inputId\":\"replacement\",\"text\":\"context-new\"}"),"200 OK"));
+    assert(strstr(boundary('F'),"context-0|context-1|context-2|context-4|"));
+    assert(strstr(g_abuf,"context-new") && !strstr(g_abuf,"context-3"));
     assert(g_steer.open); /* Finishing with pending input resumes SAME turn. */
     boundary('F'); assert(!g_steer.open);
     assert(strstr(admit("{\"expectedTurnId\":\"41\",\"inputId\":\"late\",\"text\":\"do not start another turn\"}"),"409 Conflict"));
     g_active_turn_task = 42; boundary('B');
     assert(g_steer.count == 0 && g_steer.open);
+    assert(strstr(admit("{\"expectedTurnId\":\"42\",\"inputId\":\"waiting\",\"text\":\"stopped first\"}"),"200 OK"));
     g_interrupt_pending = 1;
+    assert(strstr(withdraw("waiting"),"409 Conflict"));
     assert(strstr(admit("{\"expectedTurnId\":\"42\",\"inputId\":\"cancelled\",\"text\":\"no\"}"),"409 Conflict"));
     assert(write(commands[1],"X",1) == 1);
     int status; assert(waitpid(child,&status,0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
     g_child = -1; steer_prepare(); free(g_abuf); close(g_srv_fd);
-    puts("steering_transport_test: PASS — FIFO, owner append/ACK, duplicate/stale/type/bounds rejection, seal race, cancellation; inference simulated");
+    puts("steering_transport_test: PASS — FIFO, owner append/ACK, duplicate/stale/type/bounds rejection, seal race, withdrawal before delivery, cancellation; inference simulated");
 }

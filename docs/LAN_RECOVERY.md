@@ -101,7 +101,7 @@ The person at the host can tell, for every client conversation:
   still starting are shown as pending, with their count in the list. Waiting
   messages sit in a tray on the composer's top edge, drawn as on the client. An
   unconfirmed delivery keeps its warning. The host can copy these messages; only
-  the client can dismiss or resend them.
+  the client can edit, cancel, dismiss or resend them.
 - **Whether the client still answers.** A connected client republishes at least
   every thirty seconds. After ninety seconds without a snapshot the host keeps
   the last state readable but says there are no updates, instead of showing it

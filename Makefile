@@ -690,6 +690,13 @@ $(TEST_BUILD)/steering-transport-test: tests/integration/steering_transport_test
 test-steering: $(TEST_BUILD)/steering-transport-test
 	@$(TEST_BUILD)/steering-transport-test
 
+.PHONY: test-ui-waiting-messages
+test-ui-waiting-messages:
+	@DSTUDIO_TEST_BROWSER=webkit node tests/browser/ui_waiting_messages_test.mjs
+	@DSTUDIO_TEST_BROWSER=chromium node tests/browser/ui_waiting_messages_test.mjs
+
+check-fast: test-ui-waiting-messages
+
 $(TEST_BUILD)/goal-unit: tests/unit/goal_unit.c $(SRC) $(SUBSRC) $(GEN) $(LOADING_GEN) $(ANNOTATOR_GEN)
 	@mkdir -p $(TEST_BUILD)
 	$(CC) $(CFLAGS) tests/unit/goal_unit.c -o $@

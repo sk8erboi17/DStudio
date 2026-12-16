@@ -873,9 +873,23 @@ try {
       const box = node.getBoundingClientRect(); return box.top >= 0 && box.bottom <= innerHeight;
     }), 'The note just sent is visible next to the prompt');
     await page.screenshot({path: path.join(artifacts, 'learn-notes-during-generation-dark.png')});
+    // Until a step reads it, a message can be cancelled or taken back.
+    for (const text of ['Messaggio da annullare.', 'Messaggio da corregere.']) {
+      await page.locator('#composer-input').fill(text);
+      await page.locator('#btn-send').click();
+      await page.locator('.roadmap-note.is-pending', {hasText: text}).waitFor({state: 'visible'});
+    }
+    await page.locator('.roadmap-note.is-pending', {hasText: 'da annullare'}).getByRole('button', {name: 'Cancel'}).click();
+    await page.locator('.roadmap-note', {hasText: 'da annullare'}).waitFor({state: 'detached'});
+    await page.locator('.roadmap-note.is-pending', {hasText: 'da corregere'}).getByRole('button', {name: 'Edit'}).click();
+    await page.locator('.roadmap-note', {hasText: 'da corregere'}).waitFor({state: 'detached'});
+    assert.equal(await page.locator('#composer-input').inputValue(), 'Messaggio da corregere.', 'Edit returns the text to the prompt');
+    await page.locator('#composer-input').fill('');
+    assert.deepEqual((await savedState()).roadmapNotes.map(note => note.text), [firstNote], 'Withdrawn messages are not kept');
     await page.locator('#messages').evaluate(node => { node.scrollTop = 0; });
     await page.screenshot({path: path.join(artifacts, 'learn-partial-draft-top-dark.png')});
     await page.evaluate(() => document.documentElement.dataset.theme = 'light');
+    await page.waitForTimeout(400);             // colours fade between themes
     await page.screenshot({path: path.join(artifacts, 'learn-notes-during-generation-light.png')});
     await page.evaluate(() => document.documentElement.dataset.theme = 'dark');
     releaseNotesStage();
@@ -898,6 +912,7 @@ try {
     const noteRequests = chatRequests.filter(entry => roadmapPhaseOf(entry) === 'learner notes');
     assert.equal(noteRequests.length, 2, 'Each note batch is answered once');
     assert.ok(noteRequests[0].messages.at(-1).content.includes(JSON.stringify(firstNote)), 'The learner text reaches the model as data');
+    assert.ok(chatRequests.every(entry => !JSON.stringify(entry.messages).includes('Messaggio da')), 'A withdrawn message never reaches the model');
     const heldStage = phases.indexOf('stage javascript'), firstAnswer = phases.indexOf('learner notes');
     assert.ok(heldStage < firstAnswer && firstAnswer < phases.indexOf('stage framework'),
       'The note is answered at the boundary after the running stage, before the next stage');
