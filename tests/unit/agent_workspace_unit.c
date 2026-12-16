@@ -67,7 +67,7 @@ static void *write_all(void *arg) {
 }
 
 /* Full HTTP request over a real 127.0.0.1 TCP connection through
- * handle_connection(): loopback gating, CSRF and the dedicated save body path. */
+ * the host's header stage: loopback gating, CSRF and the dedicated save body path. */
 static reply_t http(const char *method, const char *path, const char *body, int csrf) {
     int ls = socket(AF_INET, SOCK_STREAM, 0);
     assert(ls >= 0);
@@ -92,7 +92,8 @@ static reply_t http(const char *method, const char *path, const char *body, int 
     writer_t w = { c, req, (size_t)hn + blen };
     pthread_t t;
     assert(pthread_create(&t, NULL, write_all, &w) == 0);
-    handle_connection(s);
+    http_headers_accept(s);
+    while (g_http_headers) { http_headers_tick(); poll(NULL, 0, 1); }
     pthread_join(t, NULL);
     reader_t rd = { c, NULL, 0 };
     read_all(&rd);

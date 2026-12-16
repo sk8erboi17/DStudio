@@ -47,7 +47,8 @@ int main(int argc, char **argv) {
     size_t used = 0;
     for (;;) {
         struct pollfd fds[2] = { { ls, POLLIN, 0 }, { STDIN_FILENO, POLLIN, 0 } };
-        if (poll(fds, 2, -1) < 0) { if (errno == EINTR) continue; break; }
+        http_headers_tick();
+        if (poll(fds, 2, g_http_headers ? 10 : -1) < 0) { if (errno == EINTR) continue; break; }
         if (fds[1].revents) {
             ssize_t n = read(STDIN_FILENO, line + used, sizeof line - 1 - used);
             if (n <= 0) break;
@@ -70,7 +71,7 @@ int main(int argc, char **argv) {
         }
         if (fds[0].revents & POLLIN) {
             int c = accept(ls, NULL, NULL);
-            if (c >= 0) handle_connection(c);
+            if (c >= 0) http_headers_accept(c);
         }
     }
     kill(agent, SIGKILL);

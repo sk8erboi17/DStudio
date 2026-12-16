@@ -33,7 +33,8 @@ static const char *boundary(char command) {
         struct pollfd fds[] = {{g_srv_fd,POLLIN,0},{results[0],POLLIN,0}};
         assert(poll(fds,2,5000) > 0);
         if (fds[0].revents & POLLIN) {
-            int fd = accept(g_srv_fd,NULL,NULL); assert(fd >= 0); handle_connection(fd);
+            int fd = accept(g_srv_fd,NULL,NULL); assert(fd >= 0); http_headers_accept(fd);
+            while (g_http_headers) { http_headers_tick(); poll(NULL,0,1); }
         }
         if (fds[1].revents & POLLIN) {
             ssize_t got = read(results[0],reply+n,sizeof reply-n); assert(got > 0);
