@@ -126,6 +126,10 @@ try {
     const elapsed = () => row.locator('.agent-elapsed--live').textContent();
     const first = await until(elapsed, text => /\d+s/.test(text), 'Elapsed time is shown');
     await until(elapsed, text => text !== first, 'and it keeps counting');
+    // The state is said once: the header has the time, the actions are running.
+    assert.match(await page.locator('.agent-response-status.is-live').textContent(), /^\d+s$/);
+    assert.equal(await page.locator('.agent-workstream.is-live .agent-workstream__title').textContent(), 'Running');
+    assert.equal((await page.locator('.agent-inner').innerText()).match(/\bworking\b/gi)?.length, 1);
     await shot('running');
   });
 

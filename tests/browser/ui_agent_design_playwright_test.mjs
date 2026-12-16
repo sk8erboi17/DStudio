@@ -997,7 +997,7 @@ try {
   );
   assert.equal(await page.getByText('Work log', { exact: true }).count(), 0, 'Agent/Cowork should expose only the action timeline, not a second Work log');
   await page.locator('.agent-answer-streaming').filter({ hasText: /quarterly-summary\.xlsx/ }).waitFor({ timeout: 5000 });
-  assert.match(await page.locator('.agent-response-status.is-live').last().textContent(), /^working/, 'Cowork response header should report live streaming');
+  assert.match(await page.locator('.agent-response-status.is-live').last().textContent(), /^\d+[smh]/, 'Cowork response header should report the elapsed time of the running turn');
   await page.getByText(/verified its totals against the PDF/).waitFor({ timeout: 5000 });
   await page.waitForFunction(() => !document.querySelector('.agent-answer-streaming'), null, { timeout: 5000 });
   assert.match(await page.locator('.agent-response-status').last().textContent(), /done/, 'Cowork response should settle on the same completed state as Agent');

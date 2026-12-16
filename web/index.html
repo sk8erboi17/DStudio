@@ -34031,7 +34031,8 @@ Choose however many stages, branches, and topics the subject actually warrants; 
       function liveResponseStatus() {
         const conv = convId && Store.getChat(convId);
         if (conv?.clientSilent) return `no updates from ${conv.clientName}`;
-        return displayedElapsed() ? `working · ${formatElapsed(displayedElapsed())}` : 'working';
+        // Only the time: the line at the end of the response says what it is doing.
+        return formatElapsed(displayedElapsed());
       }
 
       function buildAgentResponseHeader(live = false, elapsed = 0, failed = false) {
@@ -35665,7 +35666,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
             workstream = el('section', { class: `agent-workstream${streaming ? ' is-live' : ''}` }, [
               el('div', { class: 'agent-workstream__head' }, [
                 el('span', { class: 'agent-workstream__caret', text: streaming ? '▾' : '▸', 'aria-hidden': 'true' }),
-                el('span', { class: 'agent-workstream__title', text: streaming ? 'Working' : 'Worked' }),
+                el('span', { class: 'agent-workstream__title', text: streaming ? 'Running' : 'Worked' }),
                 el('span', { class: 'agent-workstream__count', text: workActionCount ? `${workActionCount} action${workActionCount === 1 ? '' : 's'}` : '' }),
               ]),
               workstreamBody,
