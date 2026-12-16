@@ -49,6 +49,15 @@ await check('without user input bottom convergence still follows post-layout gro
   const h = harness(); h.follow.settle(true, 0); h.scroll.scrollHeight += 200;
   h.frame(); assert.equal(h.scroll.scrollTop, 800);
 });
+await check('content that shrinks after layout does not look like the reader leaving the end', () => {
+  const h = harness(); h.follow.setFollowing(true); h.follow.settle(true, 0);
+  h.scroll.scrollHeight -= 7; h.scroll.scrollTop = h.scroll.scrollTop; // The browser pulls the view up to the new end.
+  h.follow.onScroll(); assert.equal(h.follow.shouldFollow(), true);
+  h.scroll.scrollHeight += 300; h.frame();
+  assert.equal(h.scroll.scrollTop, 893, 'convergence continues to the latest end');
+  h.follow.onWheel({deltaY: -40}); h.scroll.scrollTop -= 40; h.follow.onScroll();
+  assert.equal(h.follow.shouldFollow(), false, 'a real upward scroll still stops following');
+});
 await check('a rebuilt conversation restores the requested reading position', () => {
   const h = harness(); h.follow.settle(false, 140, {rebuilt: true});
   h.frame(); h.frame(); assert.equal(h.scroll.scrollTop, 140);

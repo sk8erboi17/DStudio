@@ -74,9 +74,11 @@ async function check(name, fn) {
 // read-only. Elapsed badges are normalized because the two pages have clocks.
 async function presentation(page) {
   return page.locator('#agent-view .agent-inner').evaluate(root => {
+    // The client's live IDE button opens its own files; the host has none.
+    const ide = root.querySelector('.agent-working__ide');
     const walk = node => {
       if (node.nodeType === 3) return node.textContent;
-      if (node.nodeType !== 1) return null;
+      if (node.nodeType !== 1 || node === ide) return null;
       const style = getComputedStyle(node), box = node.getBoundingClientRect();
       const elapsed = node.matches('.agent-elapsed--live, .agent-response-status.is-live');
       return {tag: node.tagName, cls: node.className, text: elapsed ? '<elapsed>' : undefined,
@@ -85,7 +87,8 @@ async function presentation(page) {
         width: elapsed ? '<clock-dependent>' : Math.round(box.width * 10) / 10,
         height: Math.round(box.height * 10) / 10};
     };
-    return walk(root);
+    if (ide) ide.hidden = true;
+    try { return walk(root); } finally { if (ide) ide.hidden = false; }
   });
 }
 async function sameView(name) {
@@ -132,6 +135,8 @@ try {
     await source.locator('.agent-response-status.is-live').waitFor();
     await mirror.locator('.agent-response-status.is-live').waitFor();
     await sameView('working');
+    await source.locator('.agent-working__ide').waitFor();
+    assert.equal(await mirror.locator('.agent-working__ide').count(), 0, 'the host cannot open the files of its client');
     assert.equal(snapshot.chats[0].clientView.working, true);
     assert.equal(await mirror.locator('#composer-input').isDisabled(), true);
     assert.equal(await mirror.locator('#btn-send').isDisabled(), true);

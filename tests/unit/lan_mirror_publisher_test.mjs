@@ -67,3 +67,13 @@ assert.equal(sends.length, 7); assert.equal(JSON.parse(sends[6].body).chats[0].c
 assert.equal(Object.hasOwn(state.chats[0], 'clientView'), false, 'the view projection never mutates the saved conversation');
 sends[6].resolve(); await settle();
 console.log('PASS live presentation transitions publish without a conversation write or a clock-dependent revision');
+const beforeSaves = sends.length;
+for (let i = 0; i < 8; i++) {
+  state.chats[0].transcript = `SAVED ${i}`; publisher.save(); await advance(750);
+  sends.at(-1).resolve(); await settle();
+}
+assert.ok(sends.length >= beforeSaves + 3, `a client that saves every 750 ms still reaches the host (${sends.length - beforeSaves} uploads)`);
+await advance(1200);
+assert.equal(JSON.parse(sends.at(-1).body).chats[0].transcript, 'SAVED 7');
+sends.at(-1).resolve(); await settle();
+console.log('PASS continuous saves share uploads but never postpone them');

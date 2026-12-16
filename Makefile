@@ -1947,6 +1947,8 @@ test-lan-recovery: $(TEST_SERVER) $(TEST_BUILD)/lan-mirror-unit $(TEST_BUILD)/ht
 	@DSTUDIO_TEST_BROWSER=chromium node tests/browser/ui_lan_mirror_recovery_test.mjs
 	@DSTUDIO_TEST_BROWSER=webkit node tests/browser/ui_lan_mirror_presentation_test.mjs
 	@DSTUDIO_TEST_BROWSER=chromium node tests/browser/ui_lan_mirror_presentation_test.mjs
+	@DSTUDIO_TEST_BROWSER=webkit node tests/browser/ui_lan_host_supervision_test.mjs
+	@DSTUDIO_TEST_BROWSER=chromium node tests/browser/ui_lan_host_supervision_test.mjs
 	@DSTUDIO_TEST_BROWSER=webkit node tests/browser/ui_lan_mirror_transport_test.mjs
 	@DSTUDIO_TEST_BROWSER=chromium node tests/browser/ui_lan_mirror_transport_test.mjs
 	@DSTUDIO_TEST_BROWSER=webkit node tests/browser/ui_lan_mirror_parts_native_test.mjs $(TEST_SERVER)

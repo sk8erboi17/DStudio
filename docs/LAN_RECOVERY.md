@@ -30,7 +30,12 @@ control and model traffic remain available.
 The client keeps one upload in flight and one pending notification. It takes
 the newest snapshot after the admitted upload settles, skips unchanged
 successful revisions for up to thirty seconds, and cancels the old destination after a host/client
-change. Failed mirroring does not change local persistence. Metadata is copied
+change. Saves within 1.2 seconds share one upload and never postpone it: the
+earlier trailing delay was restarted by every save, so a client that checked a
+waiting message every 750 ms stopped reaching the host until that message was
+taken up. Checking a message that is still waiting no longer saves the
+conversation either.
+Failed mirroring does not change local persistence. Metadata is copied
 shallowly immediately before serialization, avoiding an extra full JSON
 encode/decode of every transcript.
 The periodic refresh repairs a host restart at the same address: an unchanged
@@ -76,12 +81,38 @@ components. The combined host sidebar selects the original conversation mode.
 New snapshots refresh the selected conversation without reopening it.
 
 A small, volatile client presentation carries the model/workspace labels,
-working flag, elapsed time and skill chip. It is not persisted into the client's
+working flag, elapsed time, skill chip and the request the client has sent but
+its runtime has not started. It is not persisted into the client's
 conversation and never binds the host to a local engine session. The host's
 composer, model/reasoning controls, question submission and workspace actions
-remain read-only. Design preview files are not transferred by conversation
-mirroring; their local canvas/iframe endpoints must not read unrelated host
-files. Transcript rendering does not claim to mirror a remote workspace or IDE.
+remain read-only. The locked composer names the computer to write from. The IDE,
+Blueprint and analysis buttons and the session commands, which work only on the
+client, are not offered on the host.
+
+The person at the host can tell, for every client conversation:
+
+- **What it is.** The list shows the conversation title in full width, with the
+  mode and client name below it.
+- **Whether it is running.** An Agent, Cowork, Design, Chat or Learn turn marks
+  its row as working. An open conversation stays on its latest action until the
+  reader scrolls up, and resumes at the end.
+- **What is waiting.** Messages written during a turn and not yet taken up by
+  the model, saved Chat context, Learn notes and a request whose runtime is
+  still starting are shown as pending, with their count in the list. Waiting
+  messages sit in a tray on the composer's top edge, drawn as on the client. An
+  unconfirmed delivery keeps its warning. The host can copy these messages; only
+  the client can dismiss or resend them.
+- **Whether the client still answers.** A connected client republishes at least
+  every thirty seconds. After ninety seconds without a snapshot the host keeps
+  the last state readable but says there are no updates, instead of showing it
+  as running with an advancing clock.
+
+Turning the LAN off returns the host to its own latest Chat and unlocks its
+composer. These views follow the mirror's upload and polling intervals, so a
+message taken up within a few seconds can appear directly in the transcript.
+Design preview files are not transferred by conversation mirroring; their local
+canvas/iframe endpoints must not read unrelated host files. Transcript rendering
+does not claim to mirror a remote workspace or IDE.
 
 The shared Agent/Cowork/Design transport retries LAN connection, DNS and upload
 failures before any response text, tool preview or completed tool candidate has
@@ -128,6 +159,15 @@ paired screenshots. Elapsed text widths are clock-dependent and excluded from
 the dimension comparison. It also checks mode selection, read-only controls and
 absence of local engine/workspace actions. Initial fixture/oracle failures and
 browser-launch failures are retained separately from passing receipts.
+
+The host supervision test opens one production host page, one Agent client and
+one Chat client, with a simulated engine and mirror catalog. In WebKit and
+Chromium it checks readable titles, running state, following and releasing the
+latest action, pending/unconfirmed/not-started messages, malformed queues, a
+client that disappears and the return to the host's own Chat. `make
+test-lan-unit` launches a fixture engine through the production start path and
+reads back the address it was told to bind, with the DStudio listener on
+loopback and on the network. No model runs in these checks.
 
 The header regression also holds both an idle socket and incomplete headers
 while an unrelated real control request completes, then finishes the same

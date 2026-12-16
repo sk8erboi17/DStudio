@@ -7188,6 +7188,9 @@
     :root body.roadmap-mode .roadmap-head-status[data-state="verified"] { border-color: color-mix(in srgb, var(--lr-ok) 50%, var(--border)); color: var(--lr-ok-text); }
     .chat-item__status { display: block; margin-top: 2px; overflow: hidden; color: var(--muted); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
     .chat-item__status.is-live { color: var(--accent-2); }
+    /* The host reads its clients' work: their IDE, Blueprint, analyses and
+     * session commands open on the client's own computer. */
+    .lan-host .agent-ide-pill, .lan-host .pipe-command-hints { display: none; }
 
     :root body.roadmap-mode .roadmap-status { display: grid; grid-template-columns: minmax(0, 1fr) minmax(200px, auto); gap: 12px 32px; margin: 0 0 24px; padding: 20px 24px; border: 1px solid var(--border-2); border-radius: 14px; background: var(--lr-panel); color: var(--text-2); }
     :root body.roadmap-mode .roadmap-status > * { grid-column: 1; }
@@ -8699,9 +8702,29 @@
       .pdf-evidence-dialog header { flex-wrap: wrap; gap: 8px; }
       .pdf-evidence-dialog header strong { flex-basis: 100%; }
     }
-    .followup-queue { width: min(100%, 900px); max-height: 150px; overflow: auto; padding: 8px 12px; }
-    .followup-queue__item { display: flex; align-items: center; gap: 8px; margin: 4px 0; font-size: 13px; color: var(--text-2); }
-    .followup-queue__item > span { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+    /* What waits for the model is a tray on the composer's top edge: the card
+     * below has rounded corners, so the tray starts where that edge is straight. */
+    .followup-queue {
+      width: calc(100% - 40px); max-width: calc(var(--msg-maxw) - 40px); max-height: 168px; margin: 0 auto -1px;
+      padding: 5px 6px 6px 14px; overflow: auto; border: 1px solid var(--border); border-radius: 14px 14px 0 0;
+      background: color-mix(in srgb, var(--surface-2) 50%, var(--bg)); animation: followup-queue-in .18s ease-out;
+    }
+    .followup-queue:not([hidden]) + .followup-queue { border-radius: 0; }
+    @keyframes followup-queue-in { from { opacity: 0; transform: translateY(6px); } }
+    .followup-queue__item { display: flex; align-items: flex-start; gap: 10px; font-size: 13px; line-height: 20px; color: var(--text-2); }
+    .followup-queue__item + .followup-queue__item { border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
+    .followup-queue__item > * { margin-block: 4px; }
+    .followup-queue__icon { display: grid; place-items: center; flex: none; width: 15px; height: 20px; color: var(--muted); }
+    .followup-queue__body { flex: 1; min-width: 0; }
+    .followup-queue__text { display: block; flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .followup-queue__note { display: block; color: var(--muted); font-size: 12px; line-height: 17px; }
+    .followup-queue__state { flex: none; color: var(--muted); font-size: 12px; }
+    .followup-queue__item.is-review :is(.followup-queue__icon, .followup-queue__state) { color: var(--warn); }
+    .followup-queue__actions { display: flex; flex: none; gap: 2px; margin-block: 0; }
+    .followup-queue__action { display: inline-grid; place-items: center; margin-block: 0; min-width: 28px; height: 28px; padding: 0 6px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font: 12px/1 var(--font); cursor: pointer; transition: background .15s, color .15s; }
+    .followup-queue__action:hover { background: var(--surface-3); color: var(--text); }
+    .followup-queue__action:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .followup-queue__action.is-copied { color: var(--ok); }
     /* Native GSA/RSA workspace; the surface is a view of persisted runtime results. */
     body.workflow-open .stage, body.workflow-open .chat > .composer { display: none; }
     #workflow-surface {
@@ -10712,6 +10735,9 @@
       refine: '<path d="M10.5 2.7l2.8 2.8M9.5 3.7L3.5 9.7l-.6 3.2 3.2-.6 6-6z"/>',
       regen: '<path d="M13 8a5 5 0 1 1-1.5-3.6"/><path d="M13 2.5V5h-2.5"/>',
       check: '<path d="M3.5 8.2l3 3 6-6.4"/>',
+      clock: '<circle cx="8" cy="8" r="5.6"/><path d="M8 4.9V8l2.1 1.4"/>',
+      alert: '<path d="M8 2.6l5.9 10.3H2.1z"/><path d="M8 6.6v2.9M8 11.2v.1"/>',
+      close: '<path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/>',
       code: '<path d="M6 4.5L2.5 8 6 11.5M10 4.5L13.5 8 10 11.5"/>',
       bug: '<path d="M5 6V5a3 3 0 0 1 6 0v1M3.5 8.2h9M4 8v3a4 4 0 0 0 8 0V8M2.6 6.4l1.6 1M13.4 6.4l-1.6 1M2.6 11.6l1.6-1M13.4 11.6l-1.6-1"/>',
       shield: '<path d="M8 2l5 2v4c0 3-2.2 5.2-5 6-2.8-.8-5-3-5-6V4z"/><path d="M6 8l1.4 1.4L11 6"/>',
@@ -13505,6 +13531,12 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
         if (!s) return;
         const prog = performance.now() - progAt < 150 && Math.abs(s.scrollTop - progTop) <= 2;
         if (prog) { lastTop = s.scrollTop; return; }
+        // Content that measures shorter after layout makes the browser pull the
+        // view up to the new end. The reader is still at the end: keep following.
+        if (following && s.scrollTop < lastTop && s.scrollHeight - s.clientHeight - s.scrollTop <= 2) {
+          progTop = lastTop = s.scrollTop;
+          return;
+        }
         markInput();
         const movedUp = s.scrollTop < lastTop - 2;
         const movedDown = s.scrollTop > lastTop + 2;
@@ -15962,7 +15994,7 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
       function persistChatsNow() {
         if (clearingHistory) return Promise.resolve(false);
         persistChatsDebounced.cancel();
-        if (isLanClientMode()) publishLanClientMirrorDebounced();
+        if (isLanClientMode()) scheduleLanClientMirror();
         if (saveWaiters.length >= 64) {
           persistenceNotice(false, 'Too many conversation saves are pending. Your draft remains open.');
           return Promise.resolve(false);
@@ -16047,6 +16079,26 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
       // their browser-local conversations; the host reads them as read-only mirror
       // rows in the normal chat/roadmap/agent/design sidebars.
       let lanMirrorRev = -1;
+      // A connected client republishes at least every 30 s. Past this silence the
+      // host still shows the last state received, but no longer calls it running.
+      const LAN_CLIENT_SILENT_MS = 90_000;
+      // clientId → { stamp, at }: when THIS page last saw a new snapshot from each
+      // connected client. Rebuilt from every catalog, so it never outgrows it.
+      let lanClientSeen = new Map();
+
+      // Messages the client wrote that its model has not taken up yet, bounded
+      // like the client's own queues. Display only: the host never delivers them.
+      function waitingForLanMirror(copy) {
+        const list = value => (Array.isArray(value) ? value : []).filter(item => item && typeof item === 'object');
+        const text = value => String(value ?? '').slice(0, 16384);
+        return [
+          ...list(copy.pendingContext).slice(0, 16).map(item => ({ id: String(item.id), state: 'saved', text: text(item.content) })),
+          ...list(copy.steeringInputs).slice(0, 16).map(item => ({ id: String(item.id),
+            state: item.state === 'review' ? 'review' : 'pending', text: text(item.text) })),
+          ...list(copy.roadmapNotes).filter(item => item.state === 'pending').slice(0, 24)
+            .map(item => ({ id: String(item.id), state: 'pending', text: text(item.text) })),
+        ];
+      }
 
       function cloneForLanMirror(client, source) {
         const copy = JSON.parse(JSON.stringify(source));
@@ -16063,6 +16115,10 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
         copy.remoteRev = undefined;
         copy.mode = mode;
         copy.title = `${clientName} · ${rawTitle}`;
+        copy.sourceTitle = rawTitle;
+        copy.waiting = waitingForLanMirror(copy);
+        delete copy.steeringInputs;
+        delete copy.pendingContext;
         // Presentation only: the client still owns execution and persistence.
         // Never bind a mirrored working flag to the host's engine/session.
         const view = source.clientView;
@@ -16073,30 +16129,43 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
           workdir: String(view.workdir || '').slice(0, 4096),
           workingLabel: String(view.workingLabel || '').slice(0, 256),
           skillChip: String(view.skillChip || '').slice(0, 256),
+          pendingText: String(view.pendingText || '').slice(0, 16384),
         } : null;
-        copy.clientViewAt = performance.now();
+        // Once the runtime echoes the request it is part of the transcript.
+        if (copy.clientView && String(copy.transcript || '').includes(`\u0001USER\u0002${copy.clientView.pendingText}\u0001ENDUSER\u0002`)) copy.clientView.pendingText = '';
+        // The clock of this view starts when ITS client published, not when some
+        // other client made the catalog change.
+        copy.clientViewAt = client.seenAt;
+        copy.clientSilent = performance.now() - client.seenAt > LAN_CLIENT_SILENT_MS;
         copy.updatedAt = copy.updatedAt || client.updatedAt || Date.now();
         copy.createdAt = copy.createdAt || copy.updatedAt;
         return copy;
       }
 
+      const lanMirrorSignature = () => JSON.stringify(state.chats
+        .filter((c) => c.lanMirror)
+        .map((c) => [c.id, c.updatedAt, c.title, c.messages?.length || 0, c.transcript?.length || 0, c.clientView,
+          c.clientSilent, c.waiting.map((item) => [item.id, item.state])]));
+
       function mergeLanClientMirrors(data) {
         if (!data || !Array.isArray(data.clients)) return false;
-        const before = JSON.stringify(state.chats
-          .filter((c) => c.lanMirror)
-          .map((c) => [c.id, c.updatedAt, c.title, c.messages?.length || 0, c.transcript?.length || 0, c.clientView]));
-        const mirrors = [];
+        const before = lanMirrorSignature();
+        const mirrors = [], seen = new Map();
         for (const client of data.clients) {
           if (client?.v !== SCHEMA_VERSION) continue;
           const rawId = String(client?.clientId || client?.id || '').trim();
           const clientId = rawId.replace(/[^\w.-]/g, '').slice(0, 119);
           if (!clientId) continue;
           const clientName = String(client.clientName || client.name || clientId).replace(/\s+/g, ' ').trim();
+          const last = lanClientSeen.get(clientId);
+          const seenAt = last && last.stamp === client.updatedAt ? last.at : performance.now();
+          seen.set(clientId, { stamp: client.updatedAt, at: seenAt });
           for (const c of (client.chats || [])) {
-            if (!c?.id || !hasContent(c)) continue;
-            mirrors.push(cloneForLanMirror({ ...client, clientId, clientName }, c));
+            if (!c?.id || !(hasContent(c) || c.clientView?.pendingText)) continue;
+            mirrors.push(cloneForLanMirror({ ...client, clientId, clientName, seenAt }, c));
           }
         }
+        lanClientSeen = seen;
         state.chats = localChats().concat(mirrors);
         let activeChanged = false;
         for (const mode of ['chat', 'agent', 'cowork', 'design', 'roadmap']) {
@@ -16114,15 +16183,13 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
           }
         }
         if (activeChanged) persistActive();
-        const after = JSON.stringify(state.chats
-          .filter((c) => c.lanMirror)
-          .map((c) => [c.id, c.updatedAt, c.title, c.messages?.length || 0, c.transcript?.length || 0, c.clientView]));
-        return before !== after || activeChanged;
+        return before !== lanMirrorSignature() || activeChanged;
       }
 
       function lanClientSnapshot() {
         const settings = state.settings;
         const presentation = typeof AgentView !== 'undefined' ? AgentView.lanPresentation() : null;
+        const busy = new Set(lanBusyChats());
         return {
           v: SCHEMA_VERSION,
           clientId: settings.lanClientId,
@@ -16130,11 +16197,13 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
           updatedAt: Date.now(),
           // Serialize immediately in lanClientChatsPut, before yielding. Shallow
           // metadata copies avoid parsing/stringifying every transcript twice.
-          chats: localChats().filter(hasContent).map((c) => {
+          chats: localChats().filter((c) => hasContent(c) || presentation?.pendingId === c.id).map((c) => {
             const copy = { ...c };
             const live = presentation?.convId === c.id;
             copy.clientView = presentation ? {
-              working: live && presentation.working,
+              working: (live && presentation.working) || busy.has(c.id),
+              // Sent, but not part of the saved transcript until the model starts.
+              pendingText: presentation.pendingId === c.id ? presentation.pendingText : '',
               elapsedMs: live ? presentation.elapsedMs : 0,
               modelLabel: presentation.modelLabel,
               workdir: (chatMode(c) === presentation.mode && presentation.workdir) || c.workdir || settings.workdirs?.[chatMode(c)] || '',
@@ -16154,11 +16223,16 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
       // of transcript copies. Prepare the newest snapshot only when the previous
       // upload settles. Saves remain owned by the local persistence path.
       let lanMirrorFlight = null, lanMirrorPending = false, lanMirrorPublished = '', lanMirrorPublishedAt = 0;
+      // Chat and Learn turns run in this page, not in the Agent runtime whose
+      // presentation is published with the snapshot.
+      function lanBusyChats() {
+        return typeof Chat === 'undefined' ? [] : localChats().filter((c) => Chat.isBusy(c.id)).map((c) => c.id);
+      }
       function lanMirrorIdentity() {
         return isLanClientMode() && state.settings.lanClientId
           ? JSON.stringify([currentLanClientHost(), state.settings.lanClientId,
               state.settings.lanClientName, saveRequested, historyClearedAt,
-              typeof AgentView !== 'undefined' ? AgentView.lanPresentation(false) : null]) : '';
+              typeof AgentView !== 'undefined' ? AgentView.lanPresentation(false) : null, lanBusyChats()]) : '';
       }
       function flushLanClientMirror() {
         const identity = lanMirrorIdentity(), host = currentLanClientHost();
@@ -16188,25 +16262,41 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
           .finally(() => {
             if (lanMirrorFlight !== flight) return;
             lanMirrorFlight = null;
-            if (lanMirrorPending) { lanMirrorPending = false; publishLanClientMirrorDebounced(); }
+            if (lanMirrorPending) { lanMirrorPending = false; scheduleLanClientMirror(); }
           });
       }
-      const publishLanClientMirrorDebounced = debounce(flushLanClientMirror, 1200);
+      // Saves within this window share one upload, but none postpones it: a client
+      // that keeps saving must still reach the host.
+      let lanMirrorTimer = null;
+      function scheduleLanClientMirror() {
+        lanMirrorTimer ??= setTimeout(() => { lanMirrorTimer = null; flushLanClientMirror(); }, 1200);
+      }
 
       function publishLanClientMirror() {
         // Revalidate destination even while a debounced upload is pending.
         if (lanMirrorFlight && (!isLanClientMode() || currentLanClientHost() !== lanMirrorFlight.host ||
             state.settings.lanClientId !== lanMirrorFlight.clientId)) lanMirrorFlight.abort.abort();
-        publishLanClientMirrorDebounced();
+        scheduleLanClientMirror();
+      }
+
+      function markSilentLanClients() {
+        let changed = false;
+        for (const c of state.chats) {
+          if (!c.lanMirror || c.clientSilent || performance.now() - c.clientViewAt <= LAN_CLIENT_SILENT_MS) continue;
+          c.clientSilent = changed = true;
+        }
+        return changed;
       }
 
       async function syncLanClientMirrors() {
         if (!serverStoreSyncEnabled()) return;
         let res;
         try { res = await Engine.lanClientChatsGet(); } catch { return; }
-        if (!res?.ok || res.rev === lanMirrorRev) return;
+        if (!res?.ok) return;
+        // An unchanged catalog can still age: a client that went away sends nothing.
+        const changed = res.rev !== lanMirrorRev ? mergeLanClientMirrors(res) : markSilentLanClients();
         lanMirrorRev = res.rev;
-        if (mergeLanClientMirrors(res)) {
+        if (changed) {
           emit('chats');
           emit('activeChat');
         }
@@ -16440,6 +16530,16 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
       function ensureActiveChat() {
         if (isLanHostMode()) return getActiveChat();
         return getActiveChat() ?? createChat();
+      }
+
+      /** LAN turned off: the Chat slot, which held a client's conversation of any
+       *  mode, returns to the person's own latest chat. */
+      function leaveLanHost() {
+        if (!getChat(state.active.chat)?.lanMirror) return;
+        state.active.chat = localChats().filter((c) => chatMode(c) === 'chat')
+          .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0]?.id ?? null;
+        persistActive();
+        emit('activeChat');
       }
 
       function deleteChat(id) {
@@ -16714,7 +16814,7 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
         subscribe, load,
         getState, getSettings, listChats, getChat, getActiveChat, mkMessage,
         sidebarMode, setSidebarMode,
-        createChat, ensureActiveChat, deleteChat, renameChat, togglePin, setActiveChat, maybeAutoTitle,
+        createChat, ensureActiveChat, leaveLanHost, deleteChat, renameChat, togglePin, setActiveChat, maybeAutoTitle,
         appendMessage, patchMessage, commitMessage, removeMessage, editUserMessage,
         appendTranscript, acknowledgeSteering, setChatMeta, persistChatsNow, persistenceMessage,
         setSettings, setSettingsNow, setConnection, setModels, setModelState,
@@ -19718,7 +19818,7 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
         }
         if (mode === 'agent' || mode === 'cowork' || mode === 'design') {
           indicator.className = 'conn conn--ok';
-          indicator.textContent = mode === 'design' ? 'Design agent active' : mode === 'cowork' ? 'Cowork active' : 'Coding agent active';
+          indicator.textContent = isLanHostMode() ? 'LAN host · read-only' : mode === 'design' ? 'Design agent active' : mode === 'cowork' ? 'Cowork active' : 'Coding agent active';
           if (infoBtn) infoBtn.hidden = true;
           indicator.style.cursor = '';
           indicator.title = '';
@@ -19845,14 +19945,14 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
           const row = el('div', { class: 'followup-queue__item' });
           const status = ({ succeeded: 'Completed — evidence receipt checked', failed: 'Stopped — goal not completed',
             running: 'Working', pausing: 'Pausing after this turn', paused: 'Paused', needs_input: 'Needs input or more budget', cancelled: 'Stopped' })[graph.state] || graph.state;
-          row.append(el('span', { text: `Goal: ${graph.goal} · ${status} · ${work?.attemptsStarted || 0}/${work?.maxAttempts || 8} turns` }));
+          row.append(el('span', { class: 'followup-queue__text', text: `Goal: ${graph.goal} · ${status} · ${work?.attemptsStarted || 0}/${work?.maxAttempts || 8} turns` }));
           for (const [label, action] of [['Pause','pause'],['Resume','resume'],['Clear','clear']]) {
             if (action === 'pause' && graph.state !== 'running' || action === 'resume' &&
                 !(graph.state === 'paused' || graph.state === 'needs_input' && work?.attemptsStarted < work?.maxAttempts)) continue;
-            const button = el('button', { type: 'button', class: 'btn', text: label });
+            const button = el('button', { type: 'button', class: 'followup-queue__action', text: label });
             on(button, 'click', () => control(action)); row.append(button);
           }
-          const details = el('button', { type: 'button', class: 'btn', text: 'Details' });
+          const details = el('button', { type: 'button', class: 'followup-queue__action', text: 'Details' });
           on(details, 'click', () => TaskGraphView.open()); row.append(details); panel.append(row);
         } catch (error) { delete panel.dataset.rendered; panel.textContent = `Goal status unavailable: ${error.message}`; }
         finally { loading = false; }
@@ -19905,14 +20005,17 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
         return true; // Persisted even when delivery is ambiguous; never lose the draft.
       }
       function reconcile(id, result) {
-        const inputs = result?.inputs || [];
-        save(id, pending(id).flatMap(item => {
+        const inputs = result?.inputs || [], current = pending(id);
+        const next = current.flatMap(item => {
           if (item.state === 'review') return [item];
           const receipt = String(result?.turnId) === item.turnId ? inputs.find(x => x.id === item.id) : null;
           if (receipt?.state === 'applied') return [];
+          if (receipt?.state === item.state) return [item];
           if (receipt?.state === 'pending' || receipt?.state === 'delivered') return [{ ...item, state: receipt.state }];
           return [{ ...item, state: 'review', error: 'The turn ended or delivery is unconfirmed. Check the conversation before sending again.' }];
-        }));
+        });
+        // Checking a message that is still waiting changes nothing to save.
+        if (next.length !== current.length || next.some((item, index) => item !== current[index])) save(id, next);
       }
       function schedule() {
         if (timer) return;
@@ -19929,37 +20032,60 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
           finally { polling = false; schedule(); }
         }, 750);
       }
+      const WAITING = {
+        pending: { icon: 'clock', label: 'Pending', hint: 'Added to the active turn at the next model/tool boundary.' },
+        saved: { icon: 'pin', label: 'Saved', hint: 'Kept with this conversation, not sent to the model yet.' },
+        review: { icon: 'alert', label: 'Check delivery', hint: 'It may already be in the conversation.' },
+      };
+      function waitingRow({ text, state, note, dismiss }) {
+        const { icon, label, hint } = WAITING[state];
+        const glyph = el('span', { class: 'followup-queue__icon', 'aria-hidden': 'true' });
+        glyph.innerHTML = iconSvg(icon, 15);
+        const actions = el('div', { class: 'followup-queue__actions' });
+        const action = (iconName, name, run) => {
+          const button = el('button', { type: 'button', class: 'followup-queue__action', 'aria-label': name, title: name });
+          button.innerHTML = iconSvg(iconName, 14);
+          on(button, 'click', () => run(button)); actions.append(button);
+        };
+        action('copy', 'Copy', button => copyTextToClipboard(button, text));
+        if (dismiss) action('close', 'Dismiss', dismiss);
+        return el('div', { class: `followup-queue__item is-${state}` }, [glyph,
+          el('div', { class: 'followup-queue__body' }, [el('span', { class: 'followup-queue__text', text }),
+            note ? el('span', { class: 'followup-queue__note', text: note }) : null]),
+          el('span', { class: 'followup-queue__state', text: label, title: hint }), actions]);
+      }
+      // A LAN mirror shows what its client is waiting to deliver. Only that
+      // client can dismiss or resend it, so the host gets text and Copy.
+      function waitingItems(chat) {
+        if (!chat) return [];
+        if (chat.lanMirror) return chat.waiting.map(item => ({ ...item,
+          note: item.state === 'review' ? `Delivery is unconfirmed. Check it on ${chat.clientName}.` : '' }));
+        return [
+          ...(chat.pendingContext || []).map(item => ({ id: item.id, state: 'saved', text: item.content, dismiss: () => {
+            if (Chat.isBusy(chat.id)) { toast('Wait for this turn to finish before dismissing saved context.', 'info'); return; }
+            const owner = Store.getChat(chat.id);
+            if (!owner) return;
+            owner.pendingContext = (owner.pendingContext || []).filter(x => x.id !== item.id);
+            Store.persistChatsNow(); render();
+          } })),
+          ...pending(chat.id).map(item => item.state === 'review'
+            ? { id: item.id, state: 'review', text: item.text, note: item.error || WAITING.review.hint,
+                dismiss: () => save(chat.id, pending(chat.id).filter(x => x.id !== item.id)) }
+            : { id: item.id, state: 'pending', text: item.text }),
+        ];
+      }
+      let rendered = null;
       function render() {
         const panel = qs('#followup-queue'), chat = Store.getActiveChat();
         if (!panel) return;
-        panel.replaceChildren(); panel.hidden = !chat || (!pending(chat.id).length && !chat.pendingContext?.length);
-        if (!chat) return;
-        for (const item of chat.pendingContext || []) {
-          const row = el('div', { class: 'followup-queue__item' });
-          row.append(el('span', { text: 'Saved context: ' + item.content }));
-          const copy = el('button', { type: 'button', class: 'btn', text: 'Copy' });
-          on(copy, 'click', () => copyTextToClipboard(copy, item.content));
-          const dismiss = el('button', { type: 'button', class: 'btn', text: 'Dismiss' });
-          on(dismiss, 'click', () => {
-            if (Chat.isBusy(chat.id)) { toast('Wait for this turn to finish before dismissing saved context.', 'info'); return; }
-            chat.pendingContext = (chat.pendingContext || []).filter(x => x.id !== item.id);
-            Store.persistChatsNow(); render();
-          });
-          row.append(copy, dismiss); panel.append(row);
-        }
-        for (const item of pending(chat.id)) {
-          const row = el('div', { class: 'followup-queue__item' });
-          row.append(el('span', { text: (item.state === 'review' ? 'Check delivery: ' : 'Context pending: ') + item.text, title: item.error || 'Added to the active turn at the next model/tool boundary.' }));
-          const copy = el('button', { type: 'button', class: 'btn', text: 'Copy' });
-          on(copy, 'click', () => copyTextToClipboard(copy, item.text));
-          row.append(copy);
-          if (item.state === 'review') {
-            const dismiss = el('button', { type: 'button', class: 'btn', text: 'Dismiss' });
-            on(dismiss, 'click', () => save(chat.id, pending(chat.id).filter(x => x.id !== item.id)));
-            row.append(dismiss);
-          }
-          panel.append(row);
-        }
+        const items = waitingItems(chat);
+        // Unrelated saves must not take the focus, a text selection or the
+        // "Copied" confirmation away from a row that did not change.
+        const key = JSON.stringify([chat?.id, items.map(item => [item.id, item.state, item.text, item.note])]);
+        if (key === rendered) return;
+        rendered = key;
+        panel.hidden = !items.length;
+        panel.replaceChildren(...items.map(waitingRow));
       }
       function mount() {
         Store.getState().chats.forEach(chat => {
@@ -25452,6 +25578,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
 
         Store.subscribe('streaming', onStreamingChange);
         Store.subscribe('activeChat', onStreamingChange);
+        Store.subscribe('activeChat', syncReadOnlyNotice);
         Store.subscribe('activeChat', () => {
           for (const [id, job] of attachmentReads) if (!sameAttachmentOwner(job.owner)) cancelAttachmentRead(id);
           revalidateWorkflow();
@@ -25550,6 +25677,15 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           sendBtn.title = active ? 'Generate video with MiniMax H3' : 'Send';
           sendBtn.setAttribute('aria-label', active ? 'Generate video with MiniMax H3' : 'Send message');
         }
+        syncReadOnlyNotice();
+      }
+
+      // A locked composer says why, and where the conversation can be written to.
+      function syncReadOnlyNotice() {
+        const chat = Store.getActiveChat();
+        if (!input || !(isLanHostMode() || chat?.lanMirror)) return;
+        input.placeholder = chat?.lanMirror ? `Read-only · write from ${chat.clientName}`
+          : 'Read-only · conversations of LAN clients appear here';
       }
 
       function setRoadmapComposerPinned(pinned) {
@@ -31270,11 +31406,20 @@ Choose however many stages, branches, and topics the subject actually warrants; 
             lastGroup = group;
             listEl.append(el('div', { class: 'chat-group', text: group }));
           }
-          const gen = Store.isChatStreaming(c.id);
+          // A mirror runs on its client: the host's own streams know nothing of it.
+          const gen = c.lanMirror ? c.clientView?.working === true && !c.clientSilent : Store.isChatStreaming(c.id);
           const body = el('div', { class: 'chat-item__body' }, [
-            el('span', { class: 'chat-item__title', text: c.title, title: c.title }),
+            el('span', { class: 'chat-item__title', text: c.sourceTitle || c.title, title: c.title }),
           ]);
-          if (['agent', 'cowork', 'design'].includes(c.mode) && c.workdir) {
+          if (c.lanMirror) {
+            body.append(el('span', { class: 'chat-item__status chat-item__client', text: `${MODE_LABEL[c.mode] || MODE_LABEL.chat} · ${c.clientName}` }));
+            // A Learn row reports its own stages below.
+            const waiting = c.waiting.length + (c.clientView?.pendingText ? 1 : 0);
+            const status = [c.mode === 'roadmap' ? '' : gen ? 'Working' : c.clientSilent && c.clientView?.working ? 'No updates' : '',
+              waiting ? `${waiting} pending` : ''].filter(Boolean).join(' · ');
+            if (status) body.append(el('span', { class: `chat-item__status${gen ? ' is-live' : ''}`, text: status }));
+            else if (c.workdir && c.mode !== 'roadmap') body.append(el('span', { class: 'chat-item__path', text: c.workdir, title: c.workdir }));
+          } else if (['agent', 'cowork', 'design'].includes(c.mode) && c.workdir) {
             body.append(el('span', { class: 'chat-item__path', text: c.workdir, title: c.workdir }));
           }
           if (c.mode === 'roadmap') {
@@ -31296,10 +31441,8 @@ Choose however many stages, branches, and topics the subject actually warrants; 
             }
           }
           const kids = [body];
-          if (c.lanMirror) {
-            if (isLanHostMode()) {
-              kids.push(el('span', { class: 'chat-item__lan', text: MODE_LABEL[c.mode || 'chat'] || 'Chat' }));
-            }
+          // On the LAN host every row is a mirror; elsewhere the badge tells them apart.
+          if (c.lanMirror && !isLanHostMode()) {
             kids.push(el('span', {
               class: 'chat-item__lan',
               text: 'LAN',
@@ -33310,7 +33453,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
       function displayedElapsed() {
         const conv = convId && Store.getChat(convId);
         if (conv?.lanMirror) return conv.clientView?.working
-          ? (conv.clientView.elapsedMs || 0) + Math.max(0, performance.now() - conv.clientViewAt) : 0;
+          ? (conv.clientView.elapsedMs || 0) + (conv.clientSilent ? 0 : Math.max(0, performance.now() - conv.clientViewAt)) : 0;
         return liveTurnStartedAt ? Math.max(0, performance.now() - liveTurnStartedAt) : 0;
       }
 
@@ -33324,6 +33467,8 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           modelLabel: agentSessionModelLabel(),
           workdir: Store.getState().ui.agentWorkdir || Store.getSettings().workdirs?.[viewMode] || '',
           workingLabel: working ? agentWorkingLabel() : '', skillChip: skillChipText(),
+          pendingId: pendingUserTurn?.convId || pendingAfterRestore?.convId || '',
+          pendingText: String(pendingUserTurn?.text || pendingAfterRestore?.displayOverride || pendingAfterRestore?.prompt || '').slice(0, 16384),
         };
       }
 
@@ -33435,6 +33580,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
       }
       function agentWorkingLabel() {
         const conv = convId && Store.getChat(convId);
+        if (conv?.clientSilent) return `No updates from ${conv.clientName} · last state received`;
         if (conv?.lanMirror && conv.clientView?.workingLabel) return conv.clientView.workingLabel;
         const st = engineStatus;
         const fresh = st && performance.now() - st.at < 8000;
@@ -33460,7 +33606,8 @@ Choose however many stages, branches, and topics the subject actually warrants; 
       function buildAgentWorking() {
         const elt = el('div', { class: 'agent-working' });
         const head = el('div', {}, [el('span', { class: 'agent-working__label', text: agentWorkingLabel() })]);
-        if (AgentIde.canOpen()) {
+        // A mirrored conversation's files are on its client's computer.
+        if (AgentIde.canOpen() && !Store.getChat(convId)?.lanMirror) {
           const ide = el('button', { type: 'button', class: 'agent-working__ide',
             title: viewMode === 'design' ? 'Watch the code and the design build live in the IDE' : 'Watch the files being written live in the IDE' });
           ide.innerHTML = '<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"/></svg><span>Open in IDE to see it live</span>';
@@ -33486,7 +33633,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         clearStaleWorkingFooter();
         if (!displayedElapsed()) return;
         const txt = `Time elapsed · ${formatElapsed(displayedElapsed())}`;
-        const responseStatus = `working · ${formatElapsed(displayedElapsed())}`;
+        const responseStatus = liveResponseStatus();
         view?.querySelectorAll('.agent-elapsed--live').forEach((node) => { node.textContent = txt; });
         view?.querySelectorAll('.agent-working__label').forEach((node) => { node.textContent = agentWorkingLabel(); });
         view?.querySelectorAll('.agent-response-status.is-live').forEach((node) => { node.textContent = responseStatus; });
@@ -33606,6 +33753,9 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           DesignPreview.activateConversation?.(conv);
         }
         text = conv.transcript || '';
+        // The host opens a client's work at its latest action and stays there,
+        // until the person scrolls up; scrolling back to the end resumes it.
+        if (conv.lanMirror) agentFollow.setFollowing(true);
         currentProposal = null;
         activeQuestionKey = null;
         staleNotice = !conv.lanMirror &&
@@ -33821,6 +33971,12 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         return false;
       }
 
+      function liveResponseStatus() {
+        const conv = convId && Store.getChat(convId);
+        if (conv?.clientSilent) return `no updates from ${conv.clientName}`;
+        return displayedElapsed() ? `working · ${formatElapsed(displayedElapsed())}` : 'working';
+      }
+
       function buildAgentResponseHeader(live = false, elapsed = 0, failed = false) {
         const mark = el('span', { class: 'agent-response-mark', 'aria-hidden': 'true' });
         mark.innerHTML = '<svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3" fill="currentColor"></circle><path d="M12 3.2A8.8 8.8 0 0 1 20.8 12M12 20.8A8.8 8.8 0 0 1 3.2 12" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"></path></svg>';
@@ -33829,7 +33985,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           el('span', { class: 'agent-response-name', text: viewMode === 'cowork' ? 'Cowork' : viewMode === 'design' ? 'Design' : 'Agent' }),
           el('span', {
             class: `agent-response-status${live ? ' is-live' : ''}`,
-            text: live ? 'working' : failed ? 'failed' : elapsed ? `done in ${formatElapsed(elapsed)}` : 'done',
+            text: live ? liveResponseStatus() : failed ? 'failed' : elapsed ? `done in ${formatElapsed(elapsed)}` : 'done',
           }),
           el('span', { class: 'agent-response-model', text: agentSessionModelLabel() }),
         ]);
@@ -33889,7 +34045,8 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           copyTextToClipboard(copy, parsed.clean || body);
         });
         return el('div', { class: `agent-user-turn${pending ? ' is-pending' : ''}` }, [
-          el('div', { class: 'agent-user-meta' }, [el('span', { text: 'YOU' }), copy]),
+          // Locally the wait is a moment; a host has to be able to tell it apart.
+          el('div', { class: 'agent-user-meta' }, [el('span', { text: pending && Store.getChat(convId)?.lanMirror ? 'YOU · PENDING' : 'YOU' }), copy]),
           el('div', { class: 'seg seg--user', text: body }),
           parsed.attachments.length ? buildAgentUserAttachments(parsed.attachments) : null,
         ].filter(Boolean));
@@ -35645,8 +35802,9 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         activeQuestionRenderSeen = false;
         const liveStart = currentLiveTailStart();
         const renderSource = liveStart == null ? text : text.slice(0, liveStart);
-        const pendingForThis = pendingUserTurn && pendingUserTurn.convId === convId &&
-          !renderSource.includes(`${U_OPEN}${pendingUserTurn.text}${U_CLOSE}`);
+        const pendingText = headerConv?.lanMirror ? headerConv.clientView?.pendingText || ''
+          : pendingUserTurn?.convId === convId ? pendingUserTurn.text : '';
+        const pendingForThis = !!pendingText && !renderSource.includes(`${U_OPEN}${pendingText}${U_CLOSE}`);
         const stagedBrief = viewMode === 'design' && !hasContent && !pendingForThis;
         if (stagedBrief) {
           // The brief owns an inline composer above a tall gallery. Reusing the
@@ -35686,7 +35844,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         // With no visible content (only chips/sys/service events, e.g. the
         // /new of a just-created conv) ONLY the welcome is shown, clean.
         const parts = hasContent || pendingForThis ? [...splitUserTurns(renderSource)] : [];
-        if (pendingForThis) parts.push({ role: 'user', text: pendingUserTurn.text, pending: true });
+        if (pendingForThis) parts.push({ role: 'user', text: pendingText, pending: true });
         const committedParts = pendingForThis ? parts.filter((p) => !p.pending) : parts;
         const lastRealUser = lastRealUserIdx(committedParts); // qforms before a committed user turn are answered
         const timingConv = Store.getChat(convId);
@@ -37830,9 +37988,14 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           tab.setAttribute('aria-disabled', hostLan ? 'true' : 'false');
           tab.title = hostLan ? 'LAN host supervision is read-only.' : '';
         }
+        document.body.classList.toggle('lan-host', hostLan);
         if (lanHostApplied === hostLan) return;
+        const wasHost = lanHostApplied === true;
         lanHostApplied = hostLan;
         if (hostLan) {
+          setMode('server');
+        } else if (wasHost) {
+          Store.leaveLanHost();
           setMode('server');
         } else if (mode === 'server') {
           Composer.setMode('server');

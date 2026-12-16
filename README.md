@@ -1437,7 +1437,15 @@ LAN**; the app shows the address to open, e.g. `http://192.168.1.207:5500`.
 <p align="center"><sub>One toggle in Settings (left) → open the address on your phone (right). The model streams over the network, with no app to install on the device.</sub></p>
 
 DStudio **reverse-proxies the engine API** (`/v1`), so the engine itself never
-leaves `127.0.0.1`: a LAN client only talks to DStudio.
+leaves `127.0.0.1`: a LAN client only talks to DStudio. This holds also when
+the engine starts or restarts while the LAN is on. Versions before December 16,
+2026 exposed the DeepSeek, GLM, Qwen3.8-Flash-Next and Laguna engines on the
+network in that case: update and restart DStudio.
+
+While the LAN is on, the host's **Chat** tab lists the conversations of the
+connected DStudio clients, read-only: which ones are working, their live
+progress, and the messages that are still pending. See
+[host supervision](docs/LAN_RECOVERY.md).
 
 > ⚠️ With LAN enabled, anyone on that network can reach the shared chat/model
 > proxy. Workspace, settings, store and Agent/Cowork/Design tool APIs remain

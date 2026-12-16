@@ -5073,6 +5073,11 @@ static int resolve_dspark_file(char *out, size_t outsz) {
     return 0;
 }
 
+/* The engine server has no LAN authorization of its own. Its listener stays on
+ * loopback whatever address the DStudio listener (g_bind_host) uses: LAN clients
+ * reach it only through the /v1 proxy and that proxy's admission checks. */
+#define ENGINE_BIND_HOST "127.0.0.1"
+
 static int spawn_server_prepared(const engine_cfg *cfg, char *err, size_t errsz,
                                  launch_prepared *prepared) {
     if (model_file_is_resident(current_model_rel())) {
@@ -5127,7 +5132,7 @@ static int spawn_server_prepared(const engine_cfg *cfg, char *err, size_t errsz,
     win_join_path(exe, sizeof exe, g_ds4_dir, "ds4-server.exe");
     char *argv[32]; int n = 0;
     argv[n++] = exe; argv[n++] = "-m"; argv[n++] = (char *)current_model_rel(); argv[n++] = "--cpu";
-    argv[n++] = "--host"; argv[n++] = g_bind_host; argv[n++] = "--port"; argv[n++] = ports;
+    argv[n++] = "--host"; argv[n++] = ENGINE_BIND_HOST; argv[n++] = "--port"; argv[n++] = ports;
     argv[n++] = "--ctx"; argv[n++] = ctxs;
     if (!model_is_glm() && !model_is_laguna()) { argv[n++] = "--power"; argv[n++] = pows; }
     if (vision_rel) { argv[n++] = "--vision"; argv[n++] = (char *)vision_rel; }
@@ -5164,7 +5169,7 @@ static int spawn_server_prepared(const engine_cfg *cfg, char *err, size_t errsz,
         if (g_srv_fd >= 0) close(g_srv_fd);
         char *argv[32]; int n = 0;
         argv[n++] = (char *)server_exe; argv[n++] = "-m"; argv[n++] = (char *)current_model_rel();
-        argv[n++] = "--host"; argv[n++] = g_bind_host; argv[n++] = "--port"; argv[n++] = ports;
+        argv[n++] = "--host"; argv[n++] = ENGINE_BIND_HOST; argv[n++] = "--port"; argv[n++] = ports;
         argv[n++] = "--ctx"; argv[n++] = ctxs;
         if (!model_is_glm() && !model_is_laguna()) { argv[n++] = "--power"; argv[n++] = pows; }
         if (vision_rel) { argv[n++] = "--vision"; argv[n++] = (char *)vision_rel; }
@@ -9642,10 +9647,11 @@ static void api_set_webdir(int fd, const char *body) {
 
 /* Network toggle: enable=true rebinds the HTTP listener to 0.0.0.0 (reachable on
  * the LAN), enable=false back to 127.0.0.1 (localhost only). Non-loopback clients
- * can fetch the app shell, /remote, the /v1 model proxy and the engine-control
- * endpoints needed by Chat/Agent/Design. Host settings, store and model-download
- * APIs stay local-only. This POST is behind the anti-CSRF header like other
- * mutating routes. */
+ * reach only what lan_public_path_allowed admits (app shell, /remote, the /v1
+ * model proxy, Chat web/image/PDF tools, mirror uploads) and paired Cowork.
+ * Engine control, host settings, store, workspace and model-download APIs stay
+ * local-only. This POST is behind the anti-CSRF header like other mutating
+ * routes. */
 static void api_lan(int fd, const char *body) {
     int enable = json_get_bool(body, "enable");
     const char *want = enable ? "0.0.0.0" : "127.0.0.1";

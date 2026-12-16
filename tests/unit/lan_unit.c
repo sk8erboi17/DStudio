@@ -31,8 +31,75 @@ static int test_valid_utf8(const unsigned char *s) {
     return 1;
 }
 
+#ifndef _WIN32
+/* The engine has no LAN authorization of its own: only the DStudio listener
+ * may face the network. Launch a fixture ds4-server through the real spawn path
+ * and read back the address the process was actually told to bind. */
+static void engine_listens_on_loopback(const char *listener) {
+    char temp[] = "/tmp/dstudio-lan-engine.XXXXXX", path[2048], got[64] = "";
+    assert(mkdtemp(temp));
+    snprintf(path, sizeof path, "%s/gguf", temp);
+    assert(!mkdir(path, 0755));
+    snprintf(path, sizeof path, "%s/%s", temp, MODEL_STD);
+    assert(jsonl_write_file(path, "fixture", 7));
+    static const char script[] =
+        "#!/bin/sh\n"
+        "while [ $# -gt 0 ]; do\n"
+        "  [ \"$1\" = --host ] && { printf %s \"$2\" > host.tmp; mv host.tmp host; }\n"
+        "  shift\n"
+        "done\n";
+    snprintf(path, sizeof path, "%s/ds4-server", temp);
+    assert(jsonl_write_file(path, script, sizeof script - 1) && !chmod(path, 0755));
+
+    /* A port nobody listens on, released again before the launch. */
+    int probe = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in any = { .sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK) };
+    socklen_t any_len = sizeof any;
+    assert(probe >= 0 && !bind(probe, (struct sockaddr *)&any, sizeof any) &&
+           !getsockname(probe, (struct sockaddr *)&any, &any_len));
+    close(probe);
+
+    char saved_dir[sizeof g_ds4_dir], saved_model[sizeof g_model_override], saved_bind[sizeof g_bind_host];
+    cstr_copy(saved_dir, sizeof saved_dir, g_ds4_dir);
+    cstr_copy(saved_model, sizeof saved_model, g_model_override);
+    cstr_copy(saved_bind, sizeof saved_bind, g_bind_host);
+    cstr_copy(g_ds4_dir, sizeof g_ds4_dir, temp);
+    cstr_copy(g_model_override, sizeof g_model_override, MODEL_STD);
+    cstr_copy(g_bind_host, sizeof g_bind_host, listener);
+
+    engine_cfg cfg = ENGINE_DEFAULTS;
+    cfg.ssd_streaming = SSD_STREAMING_OFF;
+    cfg.port = ntohs(any.sin_port);
+    launch_prepared prepared = { .server_pld = -1 };   /* plain ds4-server */
+    char error[512] = "";
+    if (!spawn_server_prepared(&cfg, error, sizeof error, &prepared)) {
+        fprintf(stderr, "lan_unit: fixture engine did not start: %s\n", error);
+        abort();
+    }
+    int status = 0;
+    assert(waitpid(g_child, &status, 0) == g_child && WIFEXITED(status) && !WEXITSTATUS(status));
+    close(g_out_fd); close(g_err_fd);
+    g_out_fd = g_err_fd = -1; g_child = -1; g_mode = ENGINE_NONE;
+
+    snprintf(path, sizeof path, "%s/host", temp);
+    FILE *f = fopen(path, "r");
+    assert(f && fgets(got, sizeof got, f));
+    fclose(f);
+    if (strcmp(got, "127.0.0.1")) {
+        fprintf(stderr, "lan_unit: listener %s started the engine on %s\n", listener, got);
+        abort();
+    }
+    cstr_copy(g_ds4_dir, sizeof g_ds4_dir, saved_dir);
+    cstr_copy(g_model_override, sizeof g_model_override, saved_model);
+    cstr_copy(g_bind_host, sizeof g_bind_host, saved_bind);
+    rm_rf(temp);
+}
+#endif
+
 int main(void) {
 #ifndef _WIN32
+    engine_listens_on_loopback("127.0.0.1");
+    engine_listens_on_loopback("0.0.0.0");
     {
         char label[160] = "";
         assert(image_error_label_json(
