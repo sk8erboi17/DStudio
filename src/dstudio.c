@@ -6365,6 +6365,11 @@ static int spawn_agent_prepared(const engine_cfg *cfg, const char *workdir,
     child_setenv_skills();
     setenv("DS4UI_RUNTIME_NAME", runtime_label, 1);
     setenv("DS4UI_SSD_STREAMING_EFFECTIVE", g_ssd_streaming_effective ? "1" : "0", 1);
+    /* Remote models use the OpenAI-compatible structured tool path (set in the
+     * parent env here, since Windows has no fork; cleared when not remote so a
+     * later local child does not inherit it). */
+    if (remote_model) setenv("DS4UI_REMOTE_TOOL_PROTOCOL", "openai", 1);
+    else unsetenv("DS4UI_REMOTE_TOOL_PROTOCOL");
     char *think_flag = cfg->think == 0 ? "--nothink"
                      : cfg->think == 2 ? "--think-max"
                      : "--think";
@@ -6462,7 +6467,13 @@ static int spawn_agent_prepared(const engine_cfg *cfg, const char *workdir,
         child_setenv_skills();                   /* on-demand skill()/design_system() packs */
         setenv("DS4UI_RUNTIME_NAME", runtime_label, 1);
         setenv("DS4UI_SSD_STREAMING_EFFECTIVE", g_ssd_streaming_effective ? "1" : "0", 1);
-        if (owned_model) setenv("DS4UI_REMOTE_TOOL_PROTOCOL", "openai", 1);
+        /* Every remote endpoint DStudio drives (owned llama.cpp served over a
+         * local OpenAI port, cloud API, LAN ds4 host) speaks OpenAI-compatible
+         * structured tool calls: the launcher relays the `tools` body and parses
+         * tool_calls back, so all remote models use that path instead of the
+         * client-side DSML text parser that foreign models reproduce poorly. */
+        if (remote_model) setenv("DS4UI_REMOTE_TOOL_PROTOCOL", "openai", 1);
+        else unsetenv("DS4UI_REMOTE_TOOL_PROTOCOL");
         /* Capability belongs to the admitted, ready model/projector, not to
          * inherited environment or a familiar model name in generated text. */
         if (owned_vision)
@@ -6637,6 +6648,10 @@ static int spawn_design_prepared(const engine_cfg *cfg, const char *workdir,
     setenv("DS4UI_RUNTIME_NAME", "design", 1);
     setenv("DS4UI_IMAGE_PRESET", cfg->image_preset[0] ? cfg->image_preset : "max", 1);
     setenv("DS4UI_SSD_STREAMING_EFFECTIVE", g_ssd_streaming_effective ? "1" : "0", 1);
+    /* Remote models use the OpenAI-compatible structured tool path (parent env;
+     * Windows has no fork, so clear it when not remote). */
+    if (remote_model) setenv("DS4UI_REMOTE_TOOL_PROTOCOL", "openai", 1);
+    else unsetenv("DS4UI_REMOTE_TOOL_PROTOCOL");
     char *think_flag = cfg->think == 0 ? "--nothink"
                      : cfg->think == 2 ? "--think-max"
                      : "--think";
@@ -6709,8 +6724,9 @@ static int spawn_design_prepared(const engine_cfg *cfg, const char *workdir,
         setenv("DS4UI_RUNTIME_NAME", "design", 1);
         setenv("DS4UI_IMAGE_PRESET", cfg->image_preset[0] ? cfg->image_preset : "max", 1);
         setenv("DS4UI_SSD_STREAMING_EFFECTIVE", g_ssd_streaming_effective ? "1" : "0", 1);
-        /* llama.cpp templates call tools structurally; DSML stays for others. */
-        if (owned_model) setenv("DS4UI_REMOTE_TOOL_PROTOCOL", "openai", 1);
+        /* All remote endpoints (owned llama.cpp, cloud API, LAN ds4 host) speak
+         * OpenAI-compatible structured tool calls through the launcher relay. */
+        if (remote_model) setenv("DS4UI_REMOTE_TOOL_PROTOCOL", "openai", 1);
         else unsetenv("DS4UI_REMOTE_TOOL_PROTOCOL");
         dup2(ip[0], STDIN_FILENO);
         dup2(op[1], STDOUT_FILENO);

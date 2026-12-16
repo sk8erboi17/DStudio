@@ -613,6 +613,14 @@ test-remote-structured-tools: $(TEST_BUILD)/remote-turn-error-unit
 test-remote-tools-install: $(TEST_SERVER)
 	@node tests/integration/remote_tools_install_test.mjs $(TEST_SERVER)
 
+# The launcher must export the OpenAI structured tool protocol for EVERY remote
+# model backend (cloud https and LAN http), not only an owned local endpoint.
+# Real host spawn of ds4-agent-jsonl against a dead URL: no model, no network,
+# no tokens; reads the spawned child's environment.
+.PHONY: test-remote-agent-tool-protocol
+test-remote-agent-tool-protocol: $(TEST_SERVER)
+	@node tests/integration/remote_agent_tool_protocol_test.mjs $(TEST_SERVER)
+
 # A remote ds4 model's DSML tool call through the real client host, a second
 # host's /v1 proxy and a scripted ds4-server (simulated model, no weights).
 # The supplied Agent's build directory is copied, never written.
