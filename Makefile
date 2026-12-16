@@ -103,6 +103,15 @@ endif
 # logo: the double-clickable bundle on macOS, the windowed binary on Linux.
 # The explicit .DEFAULT_GOAL above keeps bare make on `all`, even when a
 # generated dependency rule appears before it.
+ifeq ($(UNAME),Darwin)
+all: app
+else
+all: $(BIN)
+ifeq ($(UNAME),Linux)
+all: $(DESKTOP)
+endif
+endif
+
 # Local OCR for PDF pages without a text layer (macOS Vision; see
 # src/ocr/dstudio_ocr.m). Other platforms build without it and report OCR as
 # unavailable.
@@ -112,15 +121,6 @@ $(OCR_HELPER): src/ocr/dstudio_ocr.m
 	@mkdir -p build
 	clang -fobjc-arc -O2 -Wall -Wextra -mmacosx-version-min=$(MACOSX_DEPLOYMENT_TARGET) $< \
 	  -framework Foundation -framework PDFKit -framework Vision -framework CoreGraphics -o $@
-endif
-
-ifeq ($(UNAME),Darwin)
-all: app
-else
-all: $(BIN)
-ifeq ($(UNAME),Linux)
-all: $(DESKTOP)
-endif
 endif
 
 # macOS bundle: DStudio.app launches with a double click from the Finder, WITHOUT a Terminal.
@@ -606,6 +606,12 @@ test-remote-turn-error: $(TEST_BUILD)/remote-turn-error-unit
 test-remote-structured-tools: $(TEST_BUILD)/remote-turn-error-unit
 	@test -n "$(REMOTE_TOOL_AGENT)" || (echo 'Set REMOTE_TOOL_AGENT to a built native Agent binary' && exit 1)
 	@node tests/integration/remote_structured_tools_test.mjs "$(REMOTE_TOOL_AGENT)"
+
+# A remote model's Agent on a computer without ds4: the real host installs the
+# bundled sources, builds the tools runtime and starts it (no model, offline).
+.PHONY: test-remote-tools-install
+test-remote-tools-install: $(TEST_SERVER)
+	@node tests/integration/remote_tools_install_test.mjs $(TEST_SERVER)
 
 # A remote ds4 model's DSML tool call through the real client host, a second
 # host's /v1 proxy and a scripted ds4-server (simulated model, no weights).

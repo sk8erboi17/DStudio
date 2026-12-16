@@ -41,6 +41,7 @@ typedef struct {
      * launches do not carry another model's process payload. */
     resident_launch_spec *resident;
     int validated, resident_started;
+    int bundled_ds4_installed, bundled_ds4_adopted, bundled_ds4_installing_reported;
 #ifdef _WIN32
     HANDLE worker_job;
 #endif
@@ -48,6 +49,7 @@ typedef struct {
 static launch_job *g_launch = NULL;
 static int launch_workdir_missing(int requested_mode, const char *workdir);
 static void launch_commit(launch_job *job);
+static int setup_ensure_bundled_ds4_for_remote_launch(char *error, size_t cap, int *installed);
 
 static int launch_preparation_busy(void) { return g_launch != NULL; }
 
@@ -213,7 +215,7 @@ static int launch_prepare_cli(int argc, char **argv) {
 #endif
     char error[256] = "", identity[192] = "", binary[DSTUDIO_PATH_MAX + 64];
     char agent_identity[192] = "", install[1024] = "";
-    int ok = 1, pld = -1;
+    int ok = 1, pld = -1, bundled_ds4_installed = 0;
     const int resident = !g_remote_base_url[0] && model_file_is_resident(current_model_rel());
     /* Explicit force may release an external port only when the admitting
      * owner had no engine child. Never kill the still-running previous model. */
@@ -223,6 +225,9 @@ static int launch_prepare_cli(int argc, char **argv) {
             ((mode == ENGINE_SERVER && ds4_server_compatible((int)port)) || kill_external_server((int)port));
     }
     if (g_launch_worker_cancel) ok = 0;
+    if (ok && g_remote_base_url[0] && !harness[0] &&
+        (mode == ENGINE_AGENT || mode == ENGINE_COWORK || mode == ENGINE_DESIGN))
+        ok = setup_ensure_bundled_ds4_for_remote_launch(error, sizeof error, &bundled_ds4_installed);
     if (ok && resident) {
         /* llama.cpp serves the weights; this checkout supplies only the
          * DStudio tools frontend, which reaches the model over RPC. */
@@ -300,6 +305,7 @@ static int launch_prepare_cli(int argc, char **argv) {
     json_dyn_printf(&result, "{\"v\":1,\"task\":\"%s\",\"ok\":%s,\"pld\":%d,\"identity\":", argv[9], ok ? "true" : "false", pld);
     json_dyn_put_escaped(&result, identity);
     json_dyn_puts(&result, ",\"agentIdentity\":"); json_dyn_put_escaped(&result, agent_identity);
+    json_dyn_puts(&result, ",\"sourcesInstalled\":"); json_dyn_puts(&result, bundled_ds4_installed ? "true" : "false");
     json_dyn_puts(&result, ",\"error\":"); json_dyn_put_escaped(&result, error);
     json_dyn_puts(&result, ",\"sys\":"); json_dyn_put_escaped(&result, ok && sys ? sys : "");
     json_dyn_puts(&result, "}\n"); free(sys);
@@ -398,6 +404,50 @@ static int launch_request_current(const launch_job *j) {
         !strcmp(g_ds4_dir, r->engine_dir) && !strcmp(g_web_dir, r->assets_dir);
 }
 
+static int launch_needs_ds4_tools_runtime(const launch_request *r) {
+    return r->remote.base_url[0] && !r->harness[0] &&
+        (r->mode == ENGINE_AGENT || r->mode == ENGINE_COWORK || r->mode == ENGINE_DESIGN);
+}
+
+/* The preparation worker may install the bundled main checkout when this
+ * remote launch had no local tools runtime. Re-adopt its root only after the
+ * owner verifies the exact pinned receipt; the worker's claim alone is not a
+ * dependency identity. */
+static int launch_adopt_bundled_ds4(launch_job *j) {
+    if (!j || !j->bundled_ds4_installed || j->bundled_ds4_adopted ||
+        !launch_needs_ds4_tools_runtime(&j->request) ||
+        strcmp(g_ds4_dir, j->request.engine_dir) ||
+        !ds4_dir_valid_path(j->request.engine_dir) || checkout_engine_unsupported(j->request.engine_dir))
+        return 0;
+
+    char receipt_path[DSTUDIO_PATH_MAX + 64], engine[64] = "", commit[64] = "";
+    int n = snprintf(receipt_path, sizeof receipt_path, "%s/.dstudio-source.json", j->request.engine_dir);
+    if (n < 0 || (size_t)n >= sizeof receipt_path) return 0;
+    size_t receipt_len = 0;
+    char *receipt = unified_read(receipt_path, &receipt_len);
+    (void)receipt_len;
+    int valid = receipt && json_get_string(receipt, "engine", engine, sizeof engine) &&
+        json_get_string(receipt, "commit", commit, sizeof commit) &&
+        !strcmp(engine, "main") && !strcmp(commit, DS4_UPSTREAM_COMMIT);
+    free(receipt);
+    if (!valid) return 0;
+
+    char current[192];
+    int found = 0;
+    for (int i = 0; i < j->dependency_count; i++) {
+        launch_dependency *d = &j->dependencies[i];
+        if (d->directory && !strcmp(d->path, j->request.engine_dir)) {
+            if (!launch_identity(d->path, 1, current, sizeof current) || !strcmp(current, "missing")) return 0;
+            cstr_copy(d->identity, sizeof d->identity, current);
+            found = 1;
+            break;
+        }
+    }
+    if (!found) return 0;
+    j->bundled_ds4_adopted = 1;
+    return 1;
+}
+
 static int launch_revalidate(launch_job *j) {
     launch_request *r = &j->request;
     if (!launch_request_current(j)) return 0;
@@ -426,6 +476,9 @@ static int launch_capture_dependencies(launch_job *j) {
     const launch_request *request = &j->request;
     const int resident = j->resident != NULL;
     int ok = launch_add_dependency(j, request->engine_dir, "", 1) && launch_add_dependency(j, request->assets_dir, "", 1);
+    if (ok && launch_needs_ds4_tools_runtime(request))
+        ok = launch_add_dependency(j, request->assets_dir, "src/engines/manifest.json", 0) &&
+             launch_add_dependency(j, request->assets_dir, "scripts/bundled_engine_sources.py", 0);
     if (ok && resident && MODE_IS_PIPED(request->mode)) {
         /* The tools frontend runs from the selected main installation. */
         cstr_copy(j->resident->agent_dir, sizeof j->resident->agent_dir, request->engine_dir);
@@ -552,6 +605,11 @@ static void launch_preparation_tick(void) {
             bytes += (size_t)n;
             size_t keep = (size_t)n < sizeof j->last_log - 1 ? (size_t)n : sizeof j->last_log - 1;
             memcpy(j->last_log, chunk + n - keep, keep); j->last_log[keep] = '\0';
+            if (!j->bundled_ds4_installing_reported &&
+                strstr(j->last_log, "Local ds4 tools runtime missing; installing DStudio's bundled sources")) {
+                task_mark_working(j->task_id, "Installing the bundled local ds4 tools runtime; model weights are not being downloaded");
+                j->bundled_ds4_installing_reported = 1;
+            }
         }
         for (size_t bytes = 0; bytes < 65536 && !j->received;) {
             ssize_t n = read(j->output, chunk, sizeof chunk);
@@ -573,6 +631,7 @@ static void launch_preparation_tick(void) {
                            !json_get_string(j->result, "identity", j->binary_identity, sizeof j->binary_identity)) {
                     cstr_copy(j->failure, sizeof j->failure, "Preparation did not identify its executable");
                 } else {
+                    j->bundled_ds4_installed = json_get_bool(j->result, "sourcesInstalled");
                     j->prepared.server_pld = (int)pld;
                     if (MODE_IS_PIPED(j->request.mode)) {
                         j->prepared.skill_sys = malloc(LAUNCH_SYS_MAX + 1);
@@ -601,6 +660,9 @@ static void launch_preparation_tick(void) {
         if (!j->failure[0]) cstr_copy(j->failure, sizeof j->failure,
             g_resident.error[0] ? g_resident.error : "The llama.cpp server stopped before launch completed");
     }
+    if (!j->canceled && !j->failure[0] && j->received && j->bundled_ds4_installed &&
+        !launch_adopt_bundled_ds4(j))
+        cstr_copy(j->failure, sizeof j->failure, "The installed ds4 sources changed before launch publication");
     if (j->canceled || j->failure[0] || !j->received) {
         if (j->resident_started && g_resident.launch_task == j->task_id) resident_request_stop("Launch failed or canceled");
         if (!j->canceled) {

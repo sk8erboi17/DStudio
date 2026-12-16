@@ -9169,6 +9169,12 @@
           "aspect": "normal",
           "tests": [
             {
+              "file": "tests/integration/remote_tools_install_test.mjs",
+              "target": "test-remote-tools-install",
+              "evidence": "model-free",
+              "covers": "Without a local ds4, an Agent launch on a remote model installs the bundled sources, builds and starts the tools runtime, and reuses it next time; canceling leaves no partial checkout and a folder with other data is refused unchanged."
+            },
+            {
               "file": "tests/live/real_remote_test.mjs",
               "target": "test-real-remote",
               "evidence": "real-model",

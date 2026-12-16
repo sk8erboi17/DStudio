@@ -220,6 +220,86 @@ static int setup_install_bundled_sources(const char *engine, const char *commit,
     return 1;
 }
 
+/* Remote inference still runs Agent/Cowork/Design tools on this device. If
+ * their local ds4 checkout is absent, install only the pinned bundled source
+ * tree here; runtime compilation follows in the isolated launch worker. Model
+ * weights are neither copied nor requested. */
+static int setup_ds4_agent_sources_ready(const char *dir) {
+    const char *required[] = {
+        "Makefile", "ds4_agent.c", "ds4_web.c", "ds4.c", "ds4.h",
+        "ds4_help.c", "ds4_kvstore.c", "linenoise.c", NULL
+    };
+    for (int i = 0; required[i]; i++) {
+        char path[DSTUDIO_PATH_MAX + 64];
+        struct stat st;
+        int n = snprintf(path, sizeof path, "%s/%s", dir, required[i]);
+        if (n < 0 || (size_t)n >= sizeof path || stat(path, &st) ||
+            !S_ISREG(st.st_mode) || access(path, R_OK) != 0) return 0;
+    }
+    return 1;
+}
+
+static int setup_ensure_bundled_ds4_for_remote_launch(char *error, size_t cap, int *installed) {
+    if (installed) *installed = 0;
+    /* A checkout the rest of DStudio accepts is used as it is, including one
+     * with built runtimes and no sources; its build reports what it lacks. */
+    if (ds4_dir_valid_path(g_ds4_dir)) return 1;
+    if (!g_ds4_dir[0] || !web_dir_valid()) {
+        cstr_copy(error, cap, "The local ds4 tools runtime is missing and DStudio's bundled sources are unavailable");
+        return 0;
+    }
+
+    struct stat st;
+    if (stat(g_ds4_dir, &st) == 0) {
+        if (!S_ISDIR(st.st_mode)) {
+            cstr_copy(error, cap, "The selected ds4 path is not a folder; DStudio left it unchanged");
+            return 0;
+        }
+        int empty = 0;
+        if (!setup_dir_empty(g_ds4_dir, &empty) || !empty) {
+            cstr_copy(error, cap, "The selected ds4 folder is not a valid checkout and contains local data; DStudio left it unchanged");
+            return 0;
+        }
+    } else if (errno != ENOENT) {
+        snprintf(error, cap, "Cannot inspect the selected ds4 path: %s", strerror(errno));
+        return 0;
+    }
+
+    char log_tail[8192] = "", install_error[8600] = "";
+#ifndef _WIN32
+    pid_t owner = getppid();
+    if (owner <= 1) {
+        cstr_copy(error, cap, "The DStudio host that started runtime preparation is no longer available");
+        return 0;
+    }
+    pid_t previous_owner = g_setup_cmd_owner;
+    g_setup_cmd_owner = owner;
+#endif
+    fprintf(stderr, "Local ds4 tools runtime missing; installing DStudio's bundled sources (no model weights).\n");
+    fflush(stderr);
+    int ok = setup_install_bundled_sources("main", DS4_UPSTREAM_COMMIT, g_ds4_dir,
+                                            log_tail, sizeof log_tail,
+                                            install_error, sizeof install_error);
+#ifndef _WIN32
+    g_setup_cmd_owner = previous_owner;
+    if (getppid() != owner || g_launch_worker_cancel) ok = 0;
+#endif
+    if (!ok) {
+        if (install_error[0]) fprintf(stderr, "%s\n", install_error);
+        cstr_copy(error, cap, "Could not install the bundled ds4 tools runtime; see the launcher build log");
+        return 0;
+    }
+
+    char abs[DSTUDIO_PATH_MAX];
+    if (!realpath(g_ds4_dir, abs) || !setup_ds4_agent_sources_ready(abs)) {
+        cstr_copy(error, cap, "Bundled ds4 sources were installed but the checkout did not validate");
+        return 0;
+    }
+    cstr_copy(g_ds4_dir, sizeof g_ds4_dir, abs);
+    if (installed) *installed = 1;
+    return 1;
+}
+
 /* Compatibility endpoint: validate the bundle without fetching or overwriting. */
 static void api_setup_content(int fd) {
     if (content_present()) {

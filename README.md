@@ -1363,6 +1363,12 @@ MSYS2 in `C:\msys64` (DStudio adds it to `PATH`); do not copy MSYS/Cygwin DLLs
 next to the ds4 binaries. Windows installation of the current source tree has
 not been rerun.
 
+With a remote or cloud model, Agent, Cowork and Design still run their tools on
+this computer, so they need a local ds4 runtime. If the ds4 folder is missing or
+empty, the first launch installs the sources bundled with DStudio and builds
+them; it downloads nothing and needs no model weights. A folder that holds other
+data is refused and left unchanged.
+
 ## Development and tests
 
 ```sh
