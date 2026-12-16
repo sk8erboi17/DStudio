@@ -82,6 +82,15 @@ typedef unsigned long nfds_t;
 #ifndef X_OK
 #define X_OK 0
 #endif
+#ifndef F_OK
+#define F_OK 0
+#endif
+#ifdef _MSC_VER /* ponytail: MSVC lacks these POSIX names; MinGW has them */
+#define strcasecmp _stricmp
+#define strncasecmp _strnicmp
+#define fseeko _fseeki64
+#define ftello _ftelli64
+#endif
 #ifndef STDIN_FILENO
 #define STDIN_FILENO 0
 #define STDOUT_FILENO 1
@@ -11521,7 +11530,25 @@ static int connect_loopback_with_retry(int port, int attempts, int delay_ms) {
             addr.sin_family = AF_INET;
             addr.sin_port = htons((uint16_t)port);
             addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+#ifdef _WIN32
+            /* ponytail: Windows retries SYN on a refused loopback port for ~2 s,
+             * which froze the single-threaded server for ~50 s when no engine ran.
+             * Non-blocking connect with a 250 ms cap instead. */
+            u_long nb = 1;
+            ioctlsocket((SOCKET)(intptr_t)fd, FIONBIO, &nb);
+            int okc = connect((SOCKET)(intptr_t)fd, (struct sockaddr *)&addr, sizeof addr) == 0;
+            if (!okc && WSAGetLastError() == WSAEWOULDBLOCK) {
+                fd_set wr, ex; FD_ZERO(&wr); FD_ZERO(&ex);
+                FD_SET((SOCKET)(intptr_t)fd, &wr); FD_SET((SOCKET)(intptr_t)fd, &ex);
+                struct timeval ctv = { 0, 250000 };
+                okc = select(0, NULL, &wr, &ex, &ctv) > 0 && FD_ISSET((SOCKET)(intptr_t)fd, &wr);
+            }
+            nb = 0;
+            ioctlsocket((SOCKET)(intptr_t)fd, FIONBIO, &nb);
+            if (okc) return fd;
+#else
             if (connect(fd, (struct sockaddr *)&addr, sizeof addr) == 0) return fd;
+#endif
             close(fd);
         }
         if (attempt + 1 < attempts) usleep((unsigned int)delay_ms * 1000u);
@@ -11588,7 +11615,7 @@ static void api_v1_proxy(int client_fd, const char *method, const char *path,
      * by the legacy DS4 port override. */
     const char *not_running = "{\"error\":{\"message\":\"the local ds4 engine is not running\"}}";
 #ifdef _WIN32
-    int efd = owned_qwen ? -1 : connect_loopback_with_retry(eport, 25, 100);
+    int efd = owned_qwen ? -1 : connect_loopback_with_retry(eport, 3, 100);
     if (efd < 0 && !owned_qwen) {
         dstudio_log_event("error", "proxy", 0, "/v1 proxy could not connect to local engine port %d", eport);
         if (cors) send_response_hdrs(client_fd, "503 Service Unavailable", "application/json; charset=utf-8",
@@ -12349,6 +12376,23 @@ int main(int argc, char **argv)
         g_ds4_dir_explicit = 1;
     }
     resolve_ds4_dir();   /* launch from Finder/bundle: cwd = "/", the relative one must be resolved */
+#ifdef _WIN32
+    /* The portable Windows folder (make windows) ships ds4-server.exe and the
+     * other engine binaries next to DStudio.exe. When no usable ds4 folder was
+     * found, use that folder instead of asking the user to install one. */
+    if (!ds4_dir_valid()) {
+        char exe_dir[DSTUDIO_PATH_MAX];
+        DWORD en = GetModuleFileNameA(NULL, exe_dir, sizeof exe_dir);
+        char *slash = (en > 0 && en < sizeof exe_dir) ? strrchr(exe_dir, '\\') : NULL;
+        if (slash) {
+            *slash = '\0';
+            if (ds4_dir_valid_path(exe_dir)) {
+                fprintf(stderr, "engine: using bundled Windows ds4 binaries in %s\n", exe_dir);
+                cstr_copy(g_ds4_dir, sizeof g_ds4_dir, exe_dir);
+            }
+        }
+    }
+#endif
     int test_mode = getenv("DS4UI_TEST_MODE") && getenv("DS4UI_TEST_MODE")[0];
     /* A persisted checkout of an engine DStudio does not run falls back to the
      * sibling main installation, which holds the same gguf/ store. The old
