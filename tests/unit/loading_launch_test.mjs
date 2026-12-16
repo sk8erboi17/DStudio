@@ -5,11 +5,11 @@ import { extractFunction } from '../support/real_harness.mjs';
 
 const source = fs.readFileSync('web/loading.html', 'utf8');
 const start = extractFunction(source, 'startWithSavedSettings');
-async function scenario({ running = false, occupied = false, launchTaskId = 0, adjusted = false, quota = false } = {}) {
+async function scenario({ running = false, occupied = false, launchTaskId = 0, adjusted = false, quota = false, saved = {} } = {}) {
   const calls = [], redirects = [], stages = [];
   const context = vm.createContext({
     JSON, Math, Number, parseInt, visualPct: 5,
-    localStorage: { getItem: () => '{}', setItem() { if (quota) throw Error('Browser quota'); } },
+    localStorage: { getItem: () => JSON.stringify(saved), setItem() { if (quota) throw Error('Browser quota'); } },
     syncBootFacts() {},
     showProgress: (...args) => stages.push(args),
     showStartupError: (message,title='Could not start the engine') => stages.push([5, title, message]),
@@ -49,6 +49,15 @@ assert.equal(active.result, true);
 const preparing = await scenario({ launchTaskId: 37 });
 assert.equal(preparing.calls.length, 1, 'an admitted preparation is not launched again by loading');
 assert.equal(preparing.result, true);
+for (const [where, saved] of [['cloud', {chatBackend: 'deepseek', deepseekApiKey: 'fixture'}],
+  ['cloud without a key', {chatBackend: 'deepseek'}], ['LAN host', {lanClientHost: 'http://192.0.2.1:5500'}]]) {
+  const elsewhere = await scenario({ saved });
+  assert.deepEqual(elsewhere.calls.map(call => call.url), ['/api/status'], `${where}: no local model is started`);
+  assert.deepEqual(elsewhere.redirects, ['/'], `${where}: the workspace opens at once`);
+  assert.equal(elsewhere.result, false);
+}
+const local = await scenario({ saved: {chatBackend: 'local', deepseekApiKey: 'fixture'} });
+assert.equal(local.calls.length, 2, 'a saved key alone does not select the cloud');
 const storage = await scenario({adjusted:true,quota:true});
 assert.equal(storage.result,false);
 assert.equal(storage.calls.length,2,'A settings write failure must never restart an already started engine');

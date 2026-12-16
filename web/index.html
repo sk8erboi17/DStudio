@@ -32886,6 +32886,20 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         try { d = await Engine.doctor(); } catch { /* launcher unavailable */ }
         try { diag = await Engine.diagnostics(); } catch { /* diagnostics are best-effort */ }
         if (!d?.ok) return;
+        // The host checks its own engine and does not know that chats use the
+        // cloud: an unloaded local model is then expected, not a problem.
+        const chat = d.checks?.find((check) => check.id === 'chat');
+        if (chat?.action === 'start-engine' && Store.getSettings().chatBackend === 'deepseek') {
+          const key = !!String(Store.getSettings().deepseekApiKey || '').trim();
+          chat.message = key ? 'Uses the DeepSeek cloud. The local model is not loaded.'
+            : 'DeepSeek cloud is selected but has no API key.';
+          chat.action = key ? null : 'open-settings';
+          if (key) {
+            chat.state = 'ok';
+            d.warnings = Math.max(0, (Number(d.warnings) || 0) - 1);
+            if (!d.fatal && !d.warnings) d.summary = 'Ready';
+          }
+        }
         d.diagnostics = diag;
         last = d;
         renderDialog(d);
@@ -37897,6 +37911,8 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         on(tabDesign, 'click', () => switchTo('design'));
         on(tabRoadmap, 'click', () => switchTo('roadmap'));
         Store.subscribe('settings', applyLanHostMode);
+        modelWasElsewhere = modelRunsElsewhere();
+        Store.subscribe('settings', onModelBackendChange);
         Store.subscribe('activeChat', () => {
           if (!isLanHostMode()) return;
           const conv = Store.getActiveChat();
@@ -37972,7 +37988,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         // Engine-directory health check: poll /api/status; if the managed ds4
         // checkout disappears at runtime, maybePromptDs4Dir() interrupts with
         // the modal and offers to reinstall it.
-        const onStatusPoll = (st) => { syncLanHostFlag(st); maybePromptDs4Dir(st); checkEngineHealth(st); };
+        const onStatusPoll = (st) => { syncLanHostFlag(st); maybePromptDs4Dir(st); checkEngineHealth(st); releaseLocalModel(); };
         // Until one startup read has succeeded the page does not know what the
         // host runs; keep asking through the full sync, not only the health poll.
         setInterval(() => { if (!engineSynced) { syncFromEngine(); return; } Engine.status().then(onStatusPoll).catch(() => {}); }, 5000);
@@ -38750,13 +38766,18 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         if (requestedUiMode === 'server' || requestedUiMode === 'roadmap') chatUiTarget = requestedUiMode;
         else if (mode === 'roadmap') chatUiTarget = 'roadmap';
         else chatUiTarget = 'server';
-        if (isLanClientMode()) {
+        const settings = launchSettings || { ...Store.getSettings() };
+        if (!localChatBackend(settings)) {
+          const leaving = mode;
           setMode(chatUiTarget);
           Api.invalidateHealth();
           Statusbar.refresh();
+          // Leaving a workspace mode ends its runtime, exactly as replacing it
+          // with a local Chat server does; here nothing takes its place.
+          if (!isLanClientMode() && ['agent', 'cowork', 'design'].includes(leaving))
+            await Engine.stop().catch(() => null);
           return;
         }
-        const settings = launchSettings || { ...Store.getSettings() };
         const revalidate = () => {
           assertChatSelection(settings);
           revalidateRequest?.();
@@ -38780,6 +38801,59 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         // Selecting the cloud never starts the local model, with or without a
         // key (a missing key is reported by the API client instead).
         return settings?.chatBackend !== 'deepseek';
+      }
+
+      /* Chats moved to the cloud or to a LAN host: a local model left loaded
+       * would keep its memory for nothing. It is stopped once nothing on this
+       * page uses it. One release per change of backend, so a server started
+       * later for another purpose is left alone; Local loads it again with the
+       * next message. Without a key the cloud cannot answer yet and the loaded
+       * model stays. */
+      const modelRunsElsewhere = (settings = Store.getSettings()) => !localChatBackend(settings) &&
+        (isLanClientMode() || !!String(settings.deepseekApiKey || '').trim());
+      let modelWasElsewhere = false, releaseWanted = false, releaseFlight = false;
+
+      function onModelBackendChange() {
+        const elsewhere = modelRunsElsewhere();
+        if (elsewhere === modelWasElsewhere) return;
+        modelWasElsewhere = releaseWanted = elsewhere;
+        releaseLocalModel();
+      }
+
+      async function releaseLocalModel() {
+        if (!releaseWanted || releaseFlight) return;
+        // An answer, a research or a launch in progress finishes first: the
+        // periodic status read asks again.
+        const busy = () => switching || modelPickPending || Store.getState().chats.some((chat) => Chat.isBusy(chat.id));
+        if (busy()) return;
+        releaseFlight = true;
+        try {
+          const st = await Engine.status();
+          if (!releaseWanted || busy() || st.launchTaskId) return;
+          // Other devices may be using the model that this computer shares.
+          if (!st.running || st.lan) { releaseWanted = false; return; }
+          if (st.mode === 'server') {
+            const stopped = await Engine.stop();
+            releaseWanted = false;
+            if (stopped?.ok) toast('Local model unloaded to free its memory.', 'info');
+          } else {
+            releaseWanted = false;
+            if (st.mode === mode) offerModelMove(st.agentWorking === true);
+          }
+        } catch { /* the launcher did not answer: the next status read asks again */ }
+        finally { releaseFlight = false; }
+      }
+
+      // Agent, Cowork and Design keep the model they were started with.
+      async function offerModelMove(working) {
+        const name = { agent: 'Agent', cowork: 'Cowork', design: 'Design' }[mode];
+        qs('#settings-dialog')?.close();
+        const yes = await askConfirm({
+          title: `Restart ${name} with the new model?`,
+          body: `${name} still runs the local model, which stays in memory until it restarts. ${working ? 'Restarting stops the current turn and keeps' : 'Restarting keeps'} the conversation.`,
+          cta: 'Restart now',
+        });
+        if (yes && modelRunsElsewhere()) restartCurrent();
       }
 
       function withAbort(promise, signal) {
@@ -39429,8 +39503,12 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         return startDesign(wd, { checkoutReady });
       }
 
+      // Chat and Learn run no engine here in the cloud or on a LAN host: a
+      // launch parameter is saved for later and there is nothing to restart.
+      const nothingToRestart = () => (mode === 'server' || mode === 'roadmap') && !localChatBackend(Store.getSettings());
+
       function applyEngineConfig() {
-        if (!['server', 'roadmap', 'agent', 'cowork', 'design'].includes(mode)) return;
+        if (!['server', 'roadmap', 'agent', 'cowork', 'design'].includes(mode) || nothingToRestart()) return;
         qs('#settings-dialog')?.close();
         askConfirm({
           title: 'Restart to apply engine settings?',
@@ -39442,6 +39520,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
       // Context size changed in Settings: persisted already; offer to restart
       // the running engine now so it takes effect. The conversation is kept.
       function applyCtxSize() {
+        if (nothingToRestart()) return;
         qs('#settings-dialog')?.close();
         askConfirm({
           title: 'Restart to apply the context size?',
@@ -39684,10 +39763,13 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           : target === 'roadmap' ? 'Learn' : 'Chat';
       }
 
+      // Where the model of this launch runs, in the words of Settings.
+      const launchPlace = (cfg) => cfg?.modelBackend !== 'remote' ? 'local' : cfg.lanClient ? 'LAN' : 'cloud';
+
       function launchModelMeta(cfg) {
         if (cfg?.modelBackend === 'remote') {
           const label = String(cfg.remoteModel || 'remote model').replace(/^deepseek-/i, '').replace(/-/g, ' ');
-          return `${label} · remote`;
+          return `${label} · ${launchPlace(cfg)}`;
         }
         const file = String(cfg?.gguf || '').split('/').pop();
         if (file) {
@@ -39728,9 +39810,11 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         titleEl.textContent = `Starting ${launchDisplayName(target)}`;
         if (overlayMeta) overlayMeta.textContent = launchModelMeta(overlayCfg);
         // Only remote inference needs a note: the prompt leaves this computer.
+        const place = launchPlace(overlayCfg);
         if (overlayPrivacy) {
-          overlayPrivacy.hidden = overlayCfg.modelBackend !== 'remote';
-          overlayPrivacy.textContent = overlayPrivacy.hidden ? '' : 'Tools and workspace stay local · inference is remote';
+          overlayPrivacy.hidden = place === 'local';
+          overlayPrivacy.textContent = overlayPrivacy.hidden ? ''
+            : `Tools and workspace stay local · the model runs ${place === 'LAN' ? 'on the LAN host' : 'in the cloud'}`;
         }
         overlaySegments.forEach((segment) => { segment.style.width = '0%'; });
         overlaySegmentLabels.forEach((label) => label.classList.remove('done', 'active'));
@@ -39747,8 +39831,8 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         if (overlayGaugeContextBar) overlayGaugeContextBar.style.width = `${Math.min(100, ctx / DS4_TRUE_MAX_CONTEXT * 100)}%`;
         if (overlayGaugePower) overlayGaugePower.textContent = power || '—';
         if (overlayGaugePowerBar) overlayGaugePowerBar.style.width = `${power}%`;
-        if (overlayGaugeRuntime) overlayGaugeRuntime.textContent = overlayCfg.modelBackend === 'remote' ? 'remote' : 'local';
-        if (overlayGaugeRuntimeUnit) overlayGaugeRuntimeUnit.textContent = overlayCfg.modelBackend === 'remote' ? 'inference' : 'Metal';
+        if (overlayGaugeRuntime) overlayGaugeRuntime.textContent = place;
+        if (overlayGaugeRuntimeUnit) overlayGaugeRuntimeUnit.textContent = place === 'local' ? 'Metal' : place === 'LAN' ? 'host' : 'DeepSeek';
         if (overlayGaugeRuntimeBar) overlayGaugeRuntimeBar.style.width = '100%';
         if (overlayElapsed) overlayElapsed.textContent = '0:00';
         if (overlayEta) overlayEta.textContent = 'estimating…';

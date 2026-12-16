@@ -493,6 +493,13 @@
       let saved = {};
       try { saved = JSON.parse(localStorage.getItem('ds4web.settings.v2') || '{}') || {}; }
       catch { saved = {}; }
+      // Chats use the cloud or a LAN host: loading the local model would only
+      // fill the memory. Choosing Local again loads it with the next message.
+      if (saved.chatBackend === 'deepseek' || saved.lanClientHost) {
+        showProgress(null, 'Opening DStudio', 'The local model stays unloaded');
+        location.replace('/');
+        return false;
+      }
       const gguf = typeof saved.modelGguf === 'string' ? saved.modelGguf : '';
       let engineDir = typeof saved.modelEngineDir === 'string' ? saved.modelEngineDir : '';
       /* Upgrade missing checkout metadata and repair stale absolute paths after

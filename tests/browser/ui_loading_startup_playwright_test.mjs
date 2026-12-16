@@ -51,16 +51,16 @@ const server = http.createServer(async (req, res) => {
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const origin = `http://127.0.0.1:${server.address().port}`;
-async function check(name, fn) {
+async function check(name, fn, settings = {}) {
   const page = await browser.newPage({ viewport: { width: 1020, height: 684 } });
   page.setDefaultTimeout(5000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.addInitScript(origin => {
+  await page.addInitScript(({ origin, settings }) => {
     if (window !== window.top || location.origin !== origin) return;
     localStorage.setItem('ds4web.settings.v2',
-      JSON.stringify({ onboarded: true, ctxSize: 131072, ssdStreaming: 'on' }));
-  }, origin);
+      JSON.stringify({ onboarded: true, ctxSize: 131072, ssdStreaming: 'on', ...settings }));
+  }, { origin, settings });
   const row = { name };
   try { await fn(page); assert.deepEqual(errors, []); row.status = 'PASS'; }
   catch (error) { row.status = 'FAIL'; row.error = error.stack; }
@@ -141,6 +141,13 @@ try {
     await page.getByRole('button', { name: 'Open DStudio', exact: true }).click();
     await page.waitForURL(`${origin}/`);
   });
+  await check('cloud-opens-without-loading-the-local-model', async page => {
+    reset();
+    await page.goto(`${origin}/loading.html`);
+    await page.waitForURL(`${origin}/`);
+    await page.waitForTimeout(500);
+    assert.equal(startBody, null, 'no local model is loaded for an app that opens in the cloud');
+  }, { chatBackend: 'deepseek', deepseekApiKey: 'fixture' });
 } finally {
   fs.writeFileSync(`${run}/receipt.json`, JSON.stringify(report, null, 2) + '\n');
   console.log(`Receipt: ${run}/receipt.json`);

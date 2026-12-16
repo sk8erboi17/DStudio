@@ -1,7 +1,9 @@
 // Cloud and remote backends from the Settings Connection pane, in the
 // production page: saving the DeepSeek API key or a Server URL and switching
 // the backend; a missing, wrong or out-of-credit key; and switching back to
-// the local model after cloud work.
+// the local model after cloud work. The local model is unloaded once the cloud
+// replaces it, and neither a reopened page, leaving Agent nor a changed launch
+// setting loads it again.
 //
 // SIMULATED: the DeepSeek API is a loopback HTTP server that answers like the
 // provider (its /v1/models catalog, SSE answers, and its 401 and 402 error
@@ -26,12 +28,12 @@ const cors = {'access-control-allow-origin': '*', 'access-control-allow-headers'
   'access-control-allow-methods': 'GET, POST, OPTIONS'};
 
 // --- the local host and engine (simulated) --------------------------------
-const local = {chats: [], starts: [], running: true, ready: true};
+const local = {chats: [], starts: [], stops: 0, running: true, ready: true, mode: 'server', lan: false, hold: null};
 const host = await uiMockServer(async (req, res, url) => {
   if (url.pathname === '/api/status') {
-    jsonReply(res, {mode: 'server', running: local.running, ready: local.ready, loadPct: local.ready ? 100 : 40,
+    jsonReply(res, {mode: local.running ? local.mode : 'none', running: local.running, ready: local.ready, loadPct: local.ready ? 100 : 40,
       stage: local.ready ? 'Ready (simulated)' : local.running ? 'Loading (simulated)' : 'Stopped (simulated)',
-      agentWorking: false, workdir: '', ds4dirOk: true, webdirOk: true, lan: false, modelFile: LOCAL_GGUF,
+      agentWorking: false, workdir: local.mode === 'agent' ? '/fixture/project' : '', ds4dirOk: true, webdirOk: true, lan: local.lan, modelFile: LOCAL_GGUF,
       nativeVisionActive: true, variant: 'flash', variants: {flash: true},
       config: {ctx: 65536, power: 100, think: 'off', ssdStreaming: 'auto'}});
     return true;
@@ -39,18 +41,37 @@ const host = await uiMockServer(async (req, res, url) => {
   if (url.pathname === '/api/start') {
     const body = await requestBody(req);
     local.starts.push(body);
-    local.running = true; local.ready = false;
+    local.running = true; local.ready = false; local.mode = body.mode;
     setTimeout(() => {local.ready = true;}, 600);
     jsonReply(res, {ok: true, ctx: Number(body.ctx) || 65536});
     return true;
   }
+  if (url.pathname === '/api/stop') {
+    local.stops++;
+    if (!local.running) {jsonReply(res, {ok: false, error: 'no engine started by DStudio'}, 409); return true;}
+    local.running = local.ready = false;
+    jsonReply(res, {ok: true, stopping: true});
+    return true;
+  }
+  // The host reports on its own engine only, as src/dstudio.c api_doctor does.
+  if (url.pathname === '/api/doctor') {
+    jsonReply(res, {ok: true, ready: true, fatal: 0, warnings: local.running ? 0 : 1, summary: local.running ? 'Ready' : 'Ready with notes',
+      checks: [{id: 'chat', label: 'Chat', state: local.running ? 'ok' : 'warn',
+        message: local.running ? 'Engine is reachable.' : 'Start the local engine.', action: local.running ? null : 'start-engine'}]});
+    return true;
+  }
+  if (url.pathname === '/api/agent/poll') {jsonReply(res, {base: 0, len: 0, text: '', working: false, ready: local.ready, loadPct: 100}); return true;}
+  if (url.pathname === '/api/user-skills') {jsonReply(res, {ok: true, skills: []}); return true;}
+  if (url.pathname === '/api/agent/stream') {jsonReply(res, {error: 'Use fixture polling'}, 404); return true;}
   // Opening Settings runs the bundled-components check.
   if (url.pathname === '/api/updates/check') {jsonReply(res, {ok: true, sections: []}); return true;}
   if (url.pathname !== '/v1/chat/completions') return false;
   const body = await requestBody(req);
   local.chats.push({body, authorization: req.headers.authorization || null});
   res.writeHead(200, {'content-type': 'text/event-stream', 'cache-control': 'no-cache'});
-  sseDelta(res, `Local answer ${local.chats.length}.`); sseDone(res);
+  sseDelta(res, `Local answer ${local.chats.length}.`);
+  await local.hold;
+  sseDone(res);
   return true;
 });
 
@@ -106,8 +127,8 @@ const context = await browser.newContext({viewport: {width: 1200, height: 860}})
 let page = await context.newPage();
 page.setDefaultTimeout(8000);
 
-async function openPage() {
-  const evidence = await seedUi(page, host.origin, {settings: {modelGguf: LOCAL_GGUF}});
+async function openPage(options = {}) {
+  const evidence = await seedUi(page, host.origin, {...options, settings: {modelGguf: LOCAL_GGUF, ...options.settings}});
   // Registered after seedUi's catch-all, so it is consulted first.
   await page.route('https://api.deepseek.com/**', async route => {
     const target = cloudOrigin + new URL(route.request().url()).pathname;
@@ -177,9 +198,13 @@ try {
 
   await page.locator('#set-chat-backend').selectOption('deepseek');
   await page.getByText('Add your DeepSeek API key below to activate the cloud chat.').waitFor();
+  await sleep(300);
+  assert.equal(local.stops, 0, 'without a key the cloud replaces nothing: the loaded model stays');
   await page.locator('#set-deepseek-key').fill('sk-valid-5678');
   await page.locator('#set-deepseek-key').press('Tab');
   await page.locator('#set-connection-mode').filter({hasText: 'DeepSeek cloud'}).waitFor();
+  await page.getByText('Local model unloaded to free its memory.').waitFor();
+  assert.equal(local.stops, 1); assert.equal(local.running, false, 'the idle local model leaves memory');
   assert.equal(await page.locator('#set-engine-process').innerText(), 'DeepSeek API');
   await openSettings('models');
   await page.locator('#set-deepseek-model-msg').filter({hasText: '2 cloud models available to this API key'}).waitFor();
@@ -202,6 +227,14 @@ try {
   await page.close();
   page = await context.newPage(); page.setDefaultTimeout(8000);
   evidence = await openPage();
+  await sleep(1000);
+  assert.deepEqual([local.starts.length, local.stops], [startsBeforeCloud, 1], 'reopening in the cloud neither loads nor stops anything');
+  // A launch parameter is only saved: nothing here needs a restart.
+  await openSettings('performance');
+  await page.locator('#set-ctx').selectOption('131072');
+  await savedSettings(s => s.ctxSize, 131072);
+  assert.equal(await page.locator('#confirm-dialog').evaluate(dialog => dialog.open), false, 'no restart is offered for a model that is not loaded');
+  await page.locator('#set-ctx').selectOption('65536');
   await openSettings();
   assert.equal(await page.locator('#set-chat-backend').inputValue(), 'deepseek');
   assert.equal(await page.locator('#set-deepseek-key').inputValue(), 'sk-valid-5678');
@@ -251,7 +284,7 @@ try {
   await send('One more cloud question.');
   assert.match(await last().innerText(), /Cloud answer \d+ from deepseek-v4-pro\./);
   const cloudDone = cloud.chats.length;
-  local.running = false; local.ready = false;   // the local model is not loaded while working in the cloud
+  assert.equal(local.running, false, 'the local model is not loaded while working in the cloud');
   await openSettings();
   await page.locator('#set-chat-backend').selectOption('local');
   await page.locator('#set-connection-mode').filter({hasText: 'Local engine'}).waitFor();
@@ -271,6 +304,85 @@ try {
   await settledCount(cloud.chats, cloudDone);
   await checkpoint('switching back to Local starts the saved local model and continues the conversation there',
     {start: {gguf: start.gguf, mode: start.mode}});
+
+  // ---------------------------------------------------- unload-after-the-answer-in-progress
+  let release; local.hold = new Promise(resolve => {release = resolve;});
+  const stopsBefore = local.stops;
+  await page.locator('#composer-input').fill('A long local answer.');
+  await page.locator('#btn-send').click();
+  await last().filter({hasText: 'Local answer 2.'}).waitFor();
+  await openSettings();
+  await page.locator('#set-chat-backend').selectOption('deepseek');
+  await page.locator('#set-connection-mode').filter({hasText: 'DeepSeek cloud'}).waitFor();
+  await sleep(6000); // longer than one periodic status read
+  assert.equal(local.stops, stopsBefore, 'a local answer in progress keeps its model');
+  release(); local.hold = null;
+  await page.getByText('Local model unloaded to free its memory.').waitFor();
+  assert.equal(local.stops, stopsBefore + 1, 'the model is unloaded once, after the answer is no longer streaming');
+  await closeSettings();
+  // Switching the backend mid-answer ends the local stream, as switching any
+  // model does; what matters here is that the running model was not pulled out
+  // from under it — the generated text is kept either way.
+  assert.match(await last().innerText(), /Local answer 2\./);
+  await checkpoint('the running model is unloaded only after the streaming answer releases it, never mid-generation');
+
+  assert.deepEqual(evidence.errors, []); assert.deepEqual(evidence.external, []);
+  await page.close();
+
+  // ---------------------------------------------------- agent-to-chat-in-the-cloud
+  // Each of the next pages has its own storage; the host already runs Agent.
+  const reopen = async settings => {
+    const own = await browser.newContext({viewport: {width: 1200, height: 860}});
+    page = await own.newPage(); page.setDefaultTimeout(8000);
+    const now = Date.now();
+    evidence = await openPage({settings: {workdirs: {agent: '/fixture/project'}, ...settings}, chats: [
+      {id: 'fixture-agent', mode: 'agent', title: 'Agent session', workdir: '/fixture/project', createdAt: now, updatedAt: now,
+        messages: [{id: 'a1', role: 'user', content: 'Hello agent.', createdAt: now}]},
+      {id: 'fixture-chat', mode: 'chat', title: 'Cloud chat', createdAt: now, updatedAt: now, messages: []}]});
+    await page.locator('#tab-agent.tab--active').waitFor();
+  };
+  const cloudSettings = {chatBackend: 'deepseek', deepseekApiKey: 'sk-valid-5678', deepseekModel: 'deepseek-v4-flash'};
+  Object.assign(local, {mode: 'agent', running: true, ready: true});
+  await reopen(cloudSettings);
+  const startsInAgent = local.starts.length, stopsInAgent = local.stops;
+  await page.locator('#tab-server').click();
+  await page.locator('#tab-server.tab--active').waitFor();
+  await send('Chat after Agent.');
+  assert.match(await last().innerText(), /Cloud answer \d+ from deepseek-v4-flash\./);
+  assert.equal(local.starts.length, startsInAgent, 'returning to Chat does not load the local model');
+  assert.equal(local.stops, stopsInAgent + 1, 'the Agent runtime ends as with any mode switch');
+  await page.keyboard.press('Control+k');
+  await page.locator('.cmdk-input').fill('system check');
+  await page.locator('.cmdk-item').first().click();
+  const check = page.locator('.doctor-row').filter({hasText: 'Chat'});
+  await check.getByText('Uses the DeepSeek cloud. The local model is not loaded.').waitFor();
+  assert.equal(await check.getByRole('button').count(), 0, 'the system check does not offer to start the local model');
+  await checkpoint('returning from Agent to Chat in the cloud loads no local model and the system check agrees');
+  assert.deepEqual(evidence.errors, []); assert.deepEqual(evidence.external, []);
+  await page.context().close();
+
+  // ---------------------------------------------------- local-agent-moves-to-the-cloud
+  Object.assign(local, {mode: 'agent', running: true, ready: true});
+  await reopen({chatBackend: 'local', deepseekApiKey: 'sk-valid-5678'});
+  const startsLocalAgent = local.starts.length, stopsLocalAgent = local.stops;
+  await openSettings();
+  await page.locator('#set-chat-backend').selectOption('deepseek');
+  await page.getByText('Restart Agent with the new model?').waitFor();
+  assert.deepEqual([local.starts.length, local.stops], [startsLocalAgent, stopsLocalAgent], 'a session is not restarted without asking');
+  await page.screenshot({path: path.join(dir, 'agent-restart.png')});
+  await page.locator('#confirm-go').click();
+  await page.locator('#loading-gauge-runtime').filter({hasText: 'cloud'}).waitFor();
+  assert.match(await page.locator('#loading-privacy').innerText(), /the model runs in the cloud/);
+  await page.screenshot({path: path.join(dir, 'agent-cloud-launch.png')});
+  assert.equal(local.starts.length, startsLocalAgent + 1);
+  assert.deepEqual([local.starts.at(-1).mode, local.starts.at(-1).modelBackend, local.starts.at(-1).remoteModel],
+    ['agent', 'remote', 'deepseek-v4-flash']);
+  await page.locator('#loading-gauge-runtime').waitFor({state: 'hidden'});
+  await checkpoint('a local Agent session is offered a restart on the cloud model, and the launch window says cloud');
+  assert.deepEqual(evidence.errors, []); assert.deepEqual(evidence.external, []);
+  await page.context().close();
+  page = await context.newPage();
+
 
   assert.deepEqual(evidence.errors, []); assert.deepEqual(evidence.external, []); assert.deepEqual(host.missing, []);
 } catch (error) {
