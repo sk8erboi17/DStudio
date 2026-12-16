@@ -150,6 +150,14 @@ try {
     await shot('three-waiting-light');
     await page.evaluate(() => {document.documentElement.dataset.theme = 'dark';});
   });
+  await check('copying a waiting message leaves its icons as they are', async () => {
+    const actions = item('Check the importer too.').locator('.followup-queue__actions');
+    const before = await actions.innerHTML(), width = (await actions.boundingBox()).width;
+    await actions.getByRole('button', {name: 'Copy'}).click();
+    await until(() => page.locator('#sr-status').textContent(), text => text === 'Copied', 'A screen reader is told');
+    assert.equal(await actions.innerHTML(), before);
+    assert.equal((await actions.boundingBox()).width, width);
+  });
   await check('the next message can be typed while the previous one is still being accepted', async () => {
     let release; hold = new Promise(resolve => {release = resolve;});
     await write('Slow to be accepted.');
@@ -203,12 +211,35 @@ try {
     await page.locator('#followup-queue').waitFor({state: 'hidden'});
     await page.locator('.agent-user-turn', {hasText: 'Use plain words.'}).waitFor();
   });
+  // WebKit reports a request of this page that its own reload interrupts as a
+  // page error. Only that message, only for this server, only here.
+  const reload = async () => {
+    const before = evidence.errors.length;
+    await page.reload();
+    const interrupted = `Fetch API cannot load ${new URL(page.url()).origin}/`;
+    evidence.errors.push(...evidence.errors.splice(before).filter(text => !(text.startsWith(interrupted) && text.includes('due to access control checks'))));
+  };
+  await check('a silent turn is still shown as running after a reload, and its clock goes on', async () => {
+    const clock = page.locator('.agent-response-status').last();
+    const seconds = async () => {const [, m, s] = /^(?:(\d+)m )?(\d+)s$/.exec(await clock.textContent()) || []; return s ? 60 * (m || 0) + Number(s) : -1;};
+    const before = await until(seconds, value => value >= 5, 'The turn has been running for a while');
+    await reload();
+    const after = await until(seconds, value => value >= 0, 'The header has the time again');
+    assert.ok(after >= before, `${after}s after the reload, ${before}s before it`);
+    await page.locator('.agent-working').waitFor();
+    await until(seconds, value => value > after, 'It keeps counting');
+  });
   await check('after a reload a message that still waits can still be cancelled', async () => {
     await write('Survives a reload.');
     await until(delivered, texts => texts.at(-1) === 'Survives a reload.', 'It is admitted');
-    await page.reload();
+    await reload();
+    // The prompt glides to its place while the conversation opens.
+    await page.locator('.agent-working').waitFor();
+    await until(() => page.evaluate(() => document.body.classList.contains('chat-drop-anim') || !!document.querySelector('#composer-form').style.transform),
+      moving => !moving, 'The prompt is in place');
     await item('Survives a reload.').getByRole('button', {name: 'Cancel'}).click();
     await page.locator('#followup-queue').waitFor({state: 'hidden'});
+    assert.equal((await page.locator('.sidebar').boundingBox()).x, 0, 'using a control never moves the whole window sideways');
     assert.equal(inputs.at(-1).state, 'cancelled', 'the runtime does not keep it either');
   });
   await check('a refused message returns to the prompt', async () => {

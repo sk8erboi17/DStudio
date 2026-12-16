@@ -604,8 +604,8 @@ Agent is a local coding agent: it reads and edits files, runs commands inside a
 working directory you choose, streams its answer while it works, folds private
 reasoning into a **Thought** disclosure and groups tool calls into a compact
 action timeline. The header shows the mode, model and working folder;
-`/help`, `/list`, `/save`, `/new` and `/compact` are available below the
-composer. A post-edit verifier catches common syntax errors so the model can
+type `/` in the composer for the session commands, such as `/new`, `/save` and
+`/compact`. A post-edit verifier catches common syntax errors so the model can
 repair them in the same turn. By default this is DStudio's own agent;
 [pi or OpenCode](#harnesses-every-engine-with-every-agent-loop) can run instead.
 

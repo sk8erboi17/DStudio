@@ -157,7 +157,9 @@
       display: grid;
       grid-template-columns: var(--sidebar-w) minmax(0, 1fr) 0;
       height: 100dvh;
-      overflow: hidden;
+      /* Not hidden: that can still be scrolled by a focus change, and the closed
+         side panel waits 23px past the right edge. */
+      overflow: clip;
       transition: grid-template-columns 0.24s ease;
     }
 
@@ -4462,7 +4464,24 @@
       border-radius: 0;
       padding: 0;
     }
-    .plan-actions[data-kind="question"] .qform { max-width: var(--msg-maxw); }
+    /* Many questions scroll inside the card: its buttons and the prompt below
+       stay in the window, with part of the conversation above. */
+    .plan-actions[data-kind="question"] .qform {
+      max-width: var(--msg-maxw);
+      max-height: min(60dvh, calc(100dvh - 240px));
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding-bottom: 0;
+      scroll-padding-block: 12px 80px; /* a focused option clears the buttons */
+    }
+    .plan-actions[data-kind="question"] .qform-foot {
+      position: sticky;
+      bottom: 0;
+      margin: 0 -1.35rem;
+      padding: 12px 1.35rem;
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+    }
     .ba-head { display: flex; gap: 13px; align-items: flex-start; padding: 0 2px 16px; }
     .ba-badge { width: 30px; height: 30px; border-radius: 9px; flex: 0 0 auto; display: grid; place-items: center;
       background: var(--accent-soft); color: var(--accent-2); border: 1px solid var(--accent-dim); }
@@ -6243,6 +6262,7 @@
       gap: 2px;
       min-width: 0;
       line-height: 1.25;
+      text-align: left;
     }
     .qform .qopt-label {
       font-weight: 500;
@@ -6712,24 +6732,6 @@
       font-size: 0.72rem;
       color: var(--muted);
     }
-    .pipe-command-hints {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 14px;
-      width: min(48rem, 100%);
-      margin: 7px auto 0;
-      padding: 0 6px;
-    }
-    .pipe-command-hints button {
-      padding: 0;
-      border: 0;
-      background: none;
-      color: var(--faint);
-      cursor: pointer;
-      font-family: var(--font-mono);
-      font-size: 10.5px;
-    }
-    .pipe-command-hints button:hover { color: var(--text); }
 
     /* Agent and Cowork share the same instrumented conversation surface. */
     body.agent-cowork-mode .agent-inner {
@@ -7159,9 +7161,9 @@
     :root body.roadmap-mode .roadmap-head-status[data-state="verified"] { border-color: color-mix(in srgb, var(--lr-ok) 50%, var(--border)); color: var(--lr-ok-text); }
     .chat-item__status { display: block; margin-top: 2px; overflow: hidden; color: var(--muted); font-size: 11.5px; text-overflow: ellipsis; white-space: nowrap; }
     .chat-item__status.is-live { color: var(--accent-2); }
-    /* The host reads its clients' work: their IDE, Blueprint, analyses and
-     * session commands open on the client's own computer. */
-    .lan-host .agent-ide-pill, .lan-host .pipe-command-hints { display: none; }
+    /* The host reads its clients' work: their IDE, Blueprint and analyses open
+     * on the client's own computer. */
+    .lan-host .agent-ide-pill { display: none; }
 
     :root body.roadmap-mode .roadmap-status { display: grid; grid-template-columns: minmax(0, 1fr) minmax(200px, auto); gap: 12px 32px; margin: 0 0 24px; padding: 20px 24px; border: 1px solid var(--border-2); border-radius: 14px; background: var(--lr-panel); color: var(--text-2); }
     :root body.roadmap-mode .roadmap-status > * { grid-column: 1; }
@@ -8695,7 +8697,6 @@
     .followup-queue__action { display: inline-grid; place-items: center; margin-block: 0; min-width: 28px; height: 28px; padding: 0 6px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font: 12px/1 var(--font); cursor: pointer; transition: background .15s, color .15s; }
     .followup-queue__action:hover { background: var(--surface-3); color: var(--text); }
     .followup-queue__action:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-    .followup-queue__action.is-copied { color: var(--ok); }
     /* Native GSA/RSA workspace; the surface is a view of persisted runtime results. */
     body.workflow-open .stage, body.workflow-open .chat > .composer { display: none; }
     #workflow-surface {
@@ -9365,13 +9366,6 @@
               <button type="button" id="btn-stop" class="btn btn--danger btn--send" hidden aria-label="Stop generation" title="Stop generation"><svg width="18" height="18" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="4.2" y="4.2" width="7.6" height="7.6" rx="1.1"/></svg></button>
             </div>
         </form>
-        <div class="pipe-command-hints" id="pipe-command-hints" hidden aria-label="Session commands">
-          <button type="button" data-pipe-command="/help">/help</button>
-          <button type="button" data-pipe-command="/list">/list</button>
-          <button type="button" data-pipe-command="/save">/save</button>
-          <button type="button" data-pipe-command="/new">/new</button>
-          <button type="button" data-pipe-command="/compact">/compact</button>
-        </div>
       </footer>
     </main>
 
@@ -13712,6 +13706,8 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
       try { await navigator.clipboard.writeText(value); ok = true; }
       catch { ok = legacyCopyText(value); }
       if (!ok) { toast('Copy failed.', 'error'); return; }
+      // An icon stays as it is: a word in its place would push its neighbours.
+      if (!btn.textContent.trim()) { Messages.announce('Copied'); return; }
       const orig = btn.innerHTML;
       btn.classList.add('is-copied');
       btn.innerHTML = 'Copied ✓';
@@ -20079,8 +20075,8 @@ Return exactly one complete fenced dstudio-roadmap JSON block and no prose. Neve
         const panel = qs('#followup-queue'), chat = Store.getActiveChat();
         if (!panel) return;
         const items = waitingItems(chat);
-        // Unrelated saves must not take the focus, a text selection or the
-        // "Copied" confirmation away from a row that did not change.
+        // Unrelated saves must not take the focus or a text selection away
+        // from a row that did not change.
         const key = JSON.stringify([chat?.id, items.map(item => [item.id, item.state, item.text, item.note, !!item.remove, item.removeLabel])]);
         if (key === rendered) return;
         rendered = key;
@@ -25536,15 +25532,6 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           } else AttachmentPreview.open(file);
         });
         on(cbarGear, 'click', (e) => { e.stopPropagation(); toggleGear(); });
-        on(qs('#pipe-command-hints'), 'click', (e) => {
-          const button = e.target.closest('[data-pipe-command]');
-          if (!button) return;
-          const cmd = button.dataset.pipeCommand || '';
-          if (cmd === '/new') { qs('#btn-new-chat')?.click(); return; }
-          input.value = cmd;
-          autogrow();
-          submit();
-        });
         // close the gear popover on an outside click (but not when interacting inside)
         on(document, 'click', (e) => { if (gearOpen && !cbarPop.contains(e.target) && e.target !== cbarGear && !cbarGear.contains(e.target)) closeGear(); });
         // The GGUF catalog can touch multiple engine checkouts. Defer that
@@ -27314,7 +27301,11 @@ Choose however many stages, branches, and topics the subject actually warrants; 
             ]),
             el('span', { class: 'slash-enter', text: '↵' }));
           on(row, 'mousedown', (e) => { e.preventDefault(); applySlash(c); }); // beat blur
-          on(row, 'mouseenter', () => { slashSel = i; renderSlash(); });
+          // Only the highlight moves: a list rebuilt under the pointer loses the click.
+          on(row, 'mouseenter', () => {
+            slashSel = i;
+            slashMenu.querySelectorAll('.slash-item').forEach((item, at) => item.classList.toggle('sel', at === i));
+          });
           slashMenu.append(row);
         });
       }
@@ -27396,8 +27387,6 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         const previousMode = curMode;
         agentMode = mode === 'agent' || mode === 'cowork' || mode === 'design';
         curMode = mode;
-        const commandHints = qs('#pipe-command-hints');
-        if (commandHints) commandHints.hidden = !(mode === 'agent' || mode === 'cowork' || mode === 'design');
         document.body.classList.toggle('roadmap-mode', mode === 'roadmap');
         // Chat uses the same shared composer surface as Agent/Design. Keep
         // this removal for sessions restored from an older UI revision.
@@ -29359,11 +29348,12 @@ Choose however many stages, branches, and topics the subject actually warrants; 
       }
       // This runs on asynchronous lifecycle events (conversation open, poll
       // reattach, turn end). It must not pull the caret out of another field
-      // the user is typing in: the gallery search, the IDE editor, a dialog.
+      // the user is typing in (the gallery search, the IDE editor, a dialog) or
+      // away from the questions they are answering with the keyboard.
       function typingElsewhere() {
         const a = document.activeElement;
         return !!a && a !== input && a.isConnected &&
-          (a.matches('input, textarea, select, iframe, [contenteditable=""], [contenteditable="true"]'));
+          (a.matches('input, textarea, select, iframe, [contenteditable=""], [contenteditable="true"]') || !!a.closest('#plan-actions'));
       }
       function setQuestionMode(active) {
         questionMode = !!active;
@@ -33708,9 +33698,13 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         liveElapsedTimer = null;
       }
 
-      function startTurnTimer(targetConvId, responseIndex) {
-        liveTurnStartedAt = performance.now();
+      // The start is kept with the conversation until the turn ends: after a
+      // reload, or on coming back from another mode, the same clock goes on.
+      function startTurnTimer(targetConvId, responseIndex, at = Date.now()) {
+        liveTurnStartedAt = performance.now() - (Date.now() - at);
         liveTurnResponseIndex = responseIndex || null;
+        if (Store.getChat(targetConvId)?.turnStarted?.at !== at)
+          Store.setChatMeta(targetConvId, { turnStarted: { index: responseIndex, at } });
         startElapsedTicker();
       }
 
@@ -33719,8 +33713,9 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         liveRoutedSkill = '';   // a fresh turn may route to a different skill
         const target = liveConvId || convId;
         const conv = Store.getChat(target);
-        const idx = realUserTurnCount(conv?.transcript || text);
-        if (idx > 0) startTurnTimer(target, idx);
+        const idx = realUserTurnCount(conv?.transcript || text), started = conv?.turnStarted;
+        if (started && started.at <= Date.now()) startTurnTimer(target, started.index, started.at);
+        else if (idx > 0) startTurnTimer(target, idx);
       }
 
       // The empty-view hero does not re-render on the working→idle poll
@@ -33746,13 +33741,15 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         }
         const elapsedMs = Math.max(1, Math.round(performance.now() - liveTurnStartedAt));
         const next = { ...(conv.turnElapsed || {}), [String(idx)]: elapsedMs };
-        Store.setChatMeta(conv.id, { turnElapsed: next });
+        Store.setChatMeta(conv.id, { turnElapsed: next, turnStarted: null });
         liveTurnStartedAt = 0;
         liveTurnResponseIndex = null;
         stopElapsedTicker();
       }
 
-      function resetLiveTurnTimer() {
+      // With an ID the turn never ran; without, only this view stops showing it.
+      function resetLiveTurnTimer(notRunId = null) {
+        if (notRunId) Store.setChatMeta(notRunId, { turnStarted: null });
         liveTurnStartedAt = 0;
         liveTurnResponseIndex = null;
         stopElapsedTicker();
@@ -33851,6 +33848,11 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           since = consumed;
           liveConvId = conv.id;
           working = res.working === true && res.sessionWorking !== true;
+          ensureLiveTurnTimer();
+          // It was drawn before the runtime was asked. A silent turn, such as a
+          // long command, sends nothing more that would draw it as running.
+          // Until its own message is here, the last response is an older one.
+          if (working && realUserTurnCount(text) >= liveTurnResponseIndex) render();
           syncComposerBusy();
           syncSpinner();
         } else if (!conv.transcript && conv.engineLen == null) {
@@ -33874,6 +33876,8 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           syncComposerBusy();
           if (restoreIfNeeded && conv.id === convId) maybeRestoreSession(conv);
         }
+        // Ended while nobody was looking: its clock must not serve a later turn.
+        if (!working || liveConvId !== conv.id) conv.turnStarted = null;
         return true;
       }
 
@@ -35248,7 +35252,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
               working = false;
               pendingUserTurn = null;
               stopIdleWatch();
-              resetLiveTurnTimer();
+              resetLiveTurnTimer(conv.id);
               syncComposerBusy();
               syncSpinner();
               render();
@@ -35261,7 +35265,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
               appendLocalSendFailure(displayPrompt, msg, thisSend);
               working = false;
               stopIdleWatch();
-              resetLiveTurnTimer();
+              resetLiveTurnTimer(conv.id);
               syncComposerBusy();
               syncSpinner();
               render();
@@ -35281,7 +35285,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
             appendLocalSendFailure(displayPrompt, msg, thisSend);
             working = false;
             stopIdleWatch();
-            resetLiveTurnTimer();
+            resetLiveTurnTimer(conv.id);
             syncComposerBusy();
             syncSpinner();
             render();

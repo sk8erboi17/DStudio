@@ -928,10 +928,12 @@ try {
   assert.equal(await page.locator('#pipe-head-mode').textContent(), 'Cowork', 'Cowork should identify itself in the shared session header');
   assert.match(await page.locator('#pipe-head-path').textContent(), /dstudio-ui-cowork/, 'Cowork should show its active working folder');
   await serviceNoticeVisible(); // Cowork shares the native stream consumer.
-  await page.locator('#pipe-command-hints').waitFor({ state: 'visible' });
-  for (const command of ['/help', '/list', '/save', '/new', '/compact']) {
-    await page.getByRole('button', { name: command, exact: true }).waitFor({ state: 'visible' });
-  }
+  // The session commands are in the menu that opens while typing.
+  await page.locator('#composer-input').fill('/');
+  for (const command of ['/help', '/list', '/save', '/new', '/compact'])
+    await page.locator('#slash-menu .slash-name').getByText(command, { exact: true }).waitFor({ state: 'visible' });
+  await page.locator('#composer-input').fill('');
+  await page.locator('#slash-menu').waitFor({ state: 'hidden' });
 
   await page.locator('#cbar-gear').click();
   await page.locator('#cbar-pop').waitFor({ state: 'visible' });
@@ -1015,10 +1017,11 @@ try {
   assert.equal(await documentTable.locator('.document-table-cell[open]').count(), 1, 'idle transcript refresh preserves expanded evidence');
   fs.mkdirSync('tests/.artifacts/document-table', { recursive: true });
   await page.screenshot({ path: 'tests/.artifacts/document-table/cowork-full-app.png', fullPage: true });
-  await page.getByRole('button', { name: '/list', exact: true }).click();
+  await page.locator('#composer-input').fill('/');
+  await page.locator('#slash-menu .slash-item').filter({ hasText: '/list' }).click();
   await waitFor(
     () => sends.some((s) => s.mode === 'cowork' && s.body?.prompt === '/list'),
-    'Cowork command hints should invoke the existing session commands',
+    'The session command menu should invoke the existing commands in Cowork',
     debugDetails,
   );
 

@@ -297,6 +297,37 @@ try {
   assert.match(planSend.body.prompt, /Do not ask generic project-management questions/, 'Plan contract should reject generic Plan setup questions');
 
   await page.waitForFunction(() => !document.querySelector('.agent-working'), null, { timeout: 5000 });
+  // The card is taller than the window with this many questions: they scroll
+  // inside it, while its buttons and the prompt stay where they can be used.
+  const size = page.viewportSize();
+  for (const height of [size.height, 560]) {
+    await page.setViewportSize({ width: size.width, height });
+    for (const target of [page.getByRole('button', { name: 'Continue' }), page.locator('#composer-input')]) {
+      const box = await target.boundingBox();
+      assert.ok(box.y >= 0 && box.y + box.height <= height, `In a ${height}px window this stays in view: ${JSON.stringify(box)}`);
+    }
+    const last = page.getByRole('button', { name: /^Data preview\b/ }), card = page.locator('#plan-actions .qform');
+    const clear = async () => {
+      const [option, buttons] = [await last.boundingBox(), await page.locator('#plan-actions .qform-foot').boundingBox()];
+      return option.y + option.height <= buttons.y + 1;
+    };
+    await last.blur();
+    await last.focus();
+    assert.equal(await clear(), true, `a focused option is not left under the buttons at ${height}px`);
+    await card.evaluate(node => { node.scrollTop = 0; });
+    await card.hover({ position: { x: 300, y: 40 } });
+    await page.mouse.wheel(0, 4000);
+    for (let tries = 0; !await clear(); tries++) {
+      assert.ok(tries < 100, 'the wheel brings the last option clear of the buttons');
+      await delay(50);
+    }
+    await card.evaluate(node => { node.scrollTop = 0; });
+  }
+  await page.setViewportSize(size);
+  const row = page.getByRole('button', { name: /^Row errors\b/ });
+  await row.focus();
+  await delay(1200); // several conversation updates
+  assert.equal(await row.evaluate(node => node === document.activeElement), true, 'an update does not take the keyboard away from the questions');
   await page.getByRole('button', { name: /^Simple admin uploads\b/ }).click();
   await page.getByRole('button', { name: /^Partial import\b/ }).click();
   await page.getByRole('button', { name: 'Continue' }).click();

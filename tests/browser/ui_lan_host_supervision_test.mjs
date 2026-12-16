@@ -138,7 +138,7 @@ try {
     assert.equal(await input.isDisabled(), true);
     assert.equal(await input.getAttribute('placeholder'), 'Read-only · write from Colleague laptop in the lab');
     assert.equal(await mirror.locator('#conn-indicator').textContent(), 'LAN host · read-only');
-    for (const id of ['#btn-agent-ide', '#btn-blueprint', '#btn-workflow', '#pipe-command-hints'])
+    for (const id of ['#btn-agent-ide', '#btn-blueprint', '#btn-workflow'])
       assert.equal(await mirror.locator(id).isVisible(), false, `${id} is not offered`);
     const right = await mirror.locator('.chat__head').evaluate(head => Math.max(...[...head.children].map(child => child.getBoundingClientRect().right)));
     assert.ok(right <= 1280, `header ends at ${right}`);
