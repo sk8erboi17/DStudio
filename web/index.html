@@ -8750,7 +8750,7 @@
     #workflow-surface .wf-status { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin-top: 8px; color: var(--muted); font-size: 13px; }
     #workflow-surface .wf-status-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
     #workflow-surface .wf-status strong { color: var(--text); font-weight: 500; }
-    #workflow-surface .wf-status:is([data-state="running"], [data-state="saving"], [data-state="preparing"], [data-state="loading"]) .wf-status-dot { background: var(--accent-2); }
+    #workflow-surface .wf-status:is([data-state="running"], [data-state="waiting"], [data-state="saving"], [data-state="preparing"], [data-state="loading"]) .wf-status-dot { background: var(--accent-2); }
     #workflow-surface .wf-status[data-state="complete"] .wf-status-dot { background: var(--wf-ok); }
     #workflow-surface .wf-status:is([data-state="paused"], [data-state="stopping"], [data-state="stopped"], [data-state="incomplete"], [data-state="unavailable"]) .wf-status-dot { background: var(--wf-warn); }
     #workflow-surface .wf-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -25298,14 +25298,63 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         run.active = false; run.status = 'incomplete'; run.error = message; run.pendingPrompt = '';
         stopGsaLoop('', { silent: true }); notifyWorkflow();
       }
+      // One Agent runtime is shared by every workflow turn, so a prepared phase
+      // can arrive while another run's turn (or the prior turn's tail) still owns
+      // it. Rather than fail a partly-saved run, queue the phase and wait for the
+      // runtime to go idle. The wait is bounded only so a permanently stuck
+      // runtime reports honestly; Stop stays effective and the run keeps its
+      // saved phases. Phases are still sent one at a time: this serializes
+      // overlapping runs, it does not run them in parallel.
+      const WORKFLOW_RUNTIME_WAIT_MS = 600000;
+      async function waitWorkflowRuntimeThenSend(run, prompt, display) {
+        if (run.awaitingRuntime) return;
+        run.awaitingRuntime = true;
+        try {
+          const deadline = Date.now() + WORKFLOW_RUNTIME_WAIT_MS;
+          const valid = () => gsaRunState === run && run.active && !run.paused && !run.saving &&
+            run.pendingPrompt === prompt && workflowOwnerCurrent(run);
+          while (valid() && AgentView.isWorking()) {
+            if (Date.now() >= deadline) {
+              if (valid()) workflowFailed(run, 'The Agent runtime stayed busy; the prepared analysis was not sent. Finish or stop the other run, then resume.');
+              return;
+            }
+            await new Promise((r) => setTimeout(r, 400));
+          }
+          if (!valid()) return;
+        } finally {
+          run.awaitingRuntime = false;
+        }
+        sendWorkflowPhase(run, prompt, display);
+      }
       function sendWorkflowPhase(run, prompt, display) {
         if (gsaRunState !== run || !run.active || !workflowOwnerCurrent(run)) return;
-        if (AgentView.isWorking()) { workflowFailed(run, 'Another Agent turn still owns the runtime. The prepared analysis was not sent.'); return; }
-        run.pendingPrompt = ''; run.status = 'running';
+        if (AgentView.isWorking()) {
+          run.pendingPrompt = prompt; run.pendingDisplay = display;
+          if (run.status !== 'waiting') { run.status = 'waiting'; notifyWorkflow(); }
+          waitWorkflowRuntimeThenSend(run, prompt, display);
+          return;
+        }
+        run.pendingPrompt = ''; run.pendingDisplay = ''; run.capturedPhaseOutput = null; run.status = 'running';
         run.phaseTranscriptFrom = AgentView.ideSnapshot().text.length;
         AgentView.send(prompt, display, { forceThink: Store.getSettings().thinkLevel || 'high', isCurrent: () => gsaRunState === run && run.active && workflowOwnerCurrent(run),
           onFailure: message => workflowFailed(run, message) });
         notifyWorkflow();
+      }
+      // The engine's gsa_submit_phase handler emits an authoritative
+      // {"type":"gsa_phase",...} event when it accepts a phase. AgentView
+      // captures it at poll ingest (before any transcriptFrom slicing) and hands
+      // the raw payload here, so a stale phase offset or a transcript reset can
+      // never lose a phase the engine already accepted. Keyed by the active run's
+      // current phase, so a prior run's or prior phase's event is never reused.
+      function captureWorkflowPhaseOutput(phase, output) {
+        const run = gsaRunState;
+        if (!run?.active || run.saving) return;
+        if (!phase || String(run.phase || '').toLowerCase() !== String(phase).toLowerCase()) return;
+        run.capturedPhaseOutput = { phase: String(phase).toLowerCase(), output, type: 'json' };
+      }
+      function capturedWorkflowPhaseOutput(phase) {
+        const cap = gsaRunState?.capturedPhaseOutput;
+        return (cap && cap.output && String(cap.phase).toLowerCase() === String(phase || '').toLowerCase()) ? cap : null;
       }
       let pendingAttachments = [];
       let tutorAttachmentSession = null; // isolates Tutor files from the hidden main composer
@@ -29352,6 +29401,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         openGsaToolsDialog, onWorkflowUpdate: fn => { workflowListeners.add(fn); return () => workflowListeners.delete(fn); },
         revalidateWorkflow,
         workflowIsSaving: () => !!workflowSaveRequest,
+        captureWorkflowPhaseOutput, capturedPhaseOutput: capturedWorkflowPhaseOutput,
         workflowTranscriptFrom: () => Number(gsaRunState?.phaseTranscriptFrom ?? gsaRunState?.transcriptFrom) || 0,
         beginTutorAttachmentSession, endTutorAttachmentSession, addTutorFiles,
         prepareTutorAttachments, tutorAttachments, tutorAttachmentsBlocked, removeTutorAttachment,
@@ -33579,6 +33629,30 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           } catch { /* malformed complete line: keep the previous snapshot */ }
         }
       }
+      // GSA/RSA: the engine's gsa_submit_phase handler emits an authoritative
+      // {"type":"gsa_phase",...} event when it accepts a phase. Capture it at
+      // poll ingest, BEFORE any transcriptFrom slicing, and hand the raw payload
+      // to Composer so a stale phase offset or transcript reset can never lose a
+      // phase the engine accepted. A partial event (no trailing newline yet)
+      // reappears whole on the next poll.
+      function captureGsaPhaseOutput(delta) {
+        const d = String(delta || '');
+        if (d.indexOf('"gsa_phase"') < 0 || !Composer.captureWorkflowPhaseOutput) return;
+        const RS = '\u001e';
+        let i = 0;
+        while ((i = d.indexOf(RS, i)) >= 0) {
+          const nl = d.indexOf('\n', i + 1);
+          const chunk = d.slice(i + 1, nl < 0 ? d.length : nl);
+          i = nl < 0 ? d.length : nl + 1;
+          if (chunk.indexOf('"gsa_phase"') < 0) continue;
+          let ev; try { ev = JSON.parse(chunk); } catch { continue; }
+          if (!ev || ev.type !== 'gsa_phase') continue;
+          const submittedPhase = String(ev.phase || '').trim().toLowerCase();
+          const parsed = parseGsaPhaseJsonText(ev.payloadJson || '');
+          if (parsed && submittedPhase && String(parsed.data?.phase || '').trim().toLowerCase() === submittedPhase)
+            Composer.captureWorkflowPhaseOutput(submittedPhase, parsed.raw);
+        }
+      }
       function agentWorkingLabel() {
         const conv = convId && Store.getChat(convId);
         if (conv?.clientSilent) return `No updates from ${conv.clientName} · last state received`;
@@ -34492,7 +34566,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           await poll(); // final bytes can arrive with the first idle response
           if ((Composer.currentGsaPhase && Composer.currentGsaPhase()) !== phase) return;
           const tx = (liveConvId && Store.getChat(liveConvId)?.transcript) || '';
-          const out = extractLastGsaPhaseOutput(tx, phase);
+          const out = (Composer.capturedPhaseOutput && Composer.capturedPhaseOutput(phase)) || extractLastGsaPhaseOutput(tx, phase);
           if (out && out.output) {
             gsaWatchQuiet = 0;
             await Composer.onAgentTurnIdle(out);
@@ -34512,7 +34586,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         if (tx.length !== gsaWatchLastLen) { gsaWatchLastLen = tx.length; gsaWatchQuiet = 0; return; }
         gsaWatchQuiet += GSA_WATCH_MS;
         if (gsaWatchQuiet < GSA_ADVANCE_QUIET_MS) return;
-        const out = extractLastGsaPhaseOutput(tx, phase);
+        const out = (Composer.capturedPhaseOutput && Composer.capturedPhaseOutput(phase)) || extractLastGsaPhaseOutput(tx, phase);
         if (out && out.output) { gsaWatchQuiet = 0; Composer.onAgentTurnIdle(out); return; }
         settleQuietGsaPhase(phase);
       }, GSA_WATCH_MS);
@@ -34853,6 +34927,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           captureEngineStatus(delta);
           captureToolBuildStatus(delta);
           captureRoutedSkill(delta);
+          captureGsaPhaseOutput(delta);
           if (viewMode === 'design') DesignRuntime.ingestText(delta);
           // Deltas land ONLY in the LIVE conversation (persisted in the
           // Store); the view updates only if I am looking at it. If the live
@@ -34938,7 +35013,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         if (viewMode === 'agent' && wasWorking && !working && Composer.onAgentTurnIdle) {
           const tx = (liveConvId && Store.getChat(liveConvId)?.transcript) || text;
           const phase = Composer.currentGsaPhase ? Composer.currentGsaPhase() : '';
-          const gsaOutput = phase ? extractLastGsaPhaseOutput(tx, phase) : null;
+          const gsaOutput = phase ? ((Composer.capturedPhaseOutput && Composer.capturedPhaseOutput(phase)) || extractLastGsaPhaseOutput(tx, phase)) : null;
           Composer.onAgentTurnIdle(gsaOutput);
         }
 
@@ -44084,7 +44159,8 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         for (const m of ['gsa', 'rsa']) q(`#wf-mode-${m}`).setAttribute('aria-selected', String(kind === m));
 
         text('#wf-status-label', status === 'preparing' ? 'Preparing' : status === 'saving' ? `Saving ${defName(run.phase)}`
-          : status === 'paused' ? `Paused before ${defName(run.phase)}` : status === 'running' ? `${defName(run.phase)} in progress`
+          : status === 'paused' ? `Paused before ${defName(run.phase)}` : status === 'waiting' ? `Waiting for the Agent runtime to free up`
+          : status === 'running' ? `${defName(run.phase)} in progress`
           : status === 'complete' ? 'Complete' : status === 'stopping' ? 'Stopping' : status === 'stopped' ? 'Stopped'
           : status === 'loading' ? 'Opening the saved run' : status === 'incomplete' ? 'Not finished' : status === 'unavailable' ? 'Could not be opened' : '');
         q('#wf-status').dataset.state = status;

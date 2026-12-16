@@ -757,6 +757,44 @@ try {
     } finally { await darkPage.close(); }
   });
 
+  await step('a phase prepared while the one runtime is still busy queues as waiting and dispatches when it frees, never failing', async () => {
+    await editSetup();
+    await page.locator('#wf-mission').fill('Queue a phase when the one Agent runtime is still busy.');
+    const base = sends.length, phaseBase = phases.length;
+    await page.locator('#wf-start').click();
+    await admitted(base + 1);
+    const runId = /FLOW_UI:gsa:([^:]+):selection/.exec(sends[base].prompt)[1];
+    // The runtime emits its accepted structured phase, but the turn has NOT gone
+    // idle (a long turn that keeps the one shared runtime busy). The quiet
+    // watchdog advances the saved phase while the runtime is still working, so
+    // the next phase's send meets a busy runtime. working stays true throughout.
+    raw += event({ type: 'tool_call', name: 'read', input: { path: 'captures/headers.txt' } });
+    raw += event({ type: 'tool_result', name: 'read', output: 'recorded-session-boundary: present' });
+    raw += event({ type: 'gsa_phase', phase: 'selection', payloadJson: JSON.stringify(phasePayload('gsa', 'selection')) });
+    // GSA_ADVANCE_QUIET_MS (12s) of quiet plus watchdog ticks, runtime still busy.
+    await page.clock.runFor(18000);
+    await saved(1); // selection persists even though the next phase cannot send yet
+    // The busy runtime must queue the next phase as waiting, not fail the run.
+    await until(() => !!document.querySelector('#wf-status[data-state="waiting"]'));
+    await flush();
+    assert.equal(sends.length, base + 1, 'A busy runtime must not dispatch the queued phase');
+    assert.equal(await page.locator('#wf-status[data-state="incomplete"]').count(), 0, 'A busy runtime must not fail the run');
+    const errText = (await page.locator('#wf-error').textContent().catch(() => '')) || '';
+    assert.doesNotMatch(errText, /owns the runtime|was not sent/i, `Queued phase must not report a runtime-ownership failure: ${errText}`);
+    assert.equal(await page.locator('#wf-stop').isEnabled(), true, 'A queued run stays cancellable');
+    await capture('gsa-phase-queued-busy-runtime');
+    // Free the runtime: the queued phase dispatches on its own, for the same run.
+    working = false; currentTurn = null;
+    await page.clock.runFor(4000);
+    await admitted(base + 2);
+    assert.match(sends[base + 1].prompt, /:preflight/);
+    assert.ok(sends[base + 1].prompt.includes(runId), 'The dispatched phase belongs to the queued run');
+    assert.equal(phases.length, phaseBase + 1, 'Queuing must not duplicate the saved selection phase');
+    // Stop cleanly so the final error/external assertions see a settled page.
+    await page.locator('#wf-stop').click();
+    await until(() => !!document.querySelector('#wf-status[data-state="stopped"]'));
+  });
+
   assert.deepEqual(evidence.errors, [], 'No browser errors');
   assert.deepEqual(evidence.external, [], 'No external requests');
   assert.deepEqual(server.missing, [], 'Every API request has an explicit simulated fixture');
