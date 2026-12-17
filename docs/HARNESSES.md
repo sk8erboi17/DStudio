@@ -10,7 +10,7 @@ run two third-party coding agents in Agent mode. All of them live in
 | DStudio Agent | built from the ds4 engine's `ds4_agent.c` with [`patch/ds4-agent-jsonl`](../patch/ds4-agent-jsonl/README.md) | native (patches stay in `patch/`) |
 | Cowork | [`src/harness/cowork`](../src/harness/cowork/) | native |
 | Design | [`src/harness/design`](../src/harness/design/) | native |
-| GSA / RSA | [`src/harness/gsa`](../src/harness/gsa/), [`src/harness/rsa`](../src/harness/rsa/) | Agent workflows |
+| GSA / RSA | [`src/harness/gsa`](../src/harness/gsa/), [`src/harness/rsa`](../src/harness/rsa/) | Agent workflows; host orchestration in [ORCHESTRATOR.md](ORCHESTRATOR.md) |
 | pi | [`src/harness/pi`](../src/harness/pi/) (earendil-works/pi `a276dab`) | third party, pinned snapshot |
 | OpenCode | [`src/harness/opencode`](../src/harness/opencode/) (anomalyco/opencode `907b3bc`) | third party, pinned snapshot |
 | pi-ds4 | [`src/harness/pi-ds4`](../src/harness/pi-ds4/) (mitsuhiko/pi-ds4 `db8806c`) | pi extension for ds4 |

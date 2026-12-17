@@ -736,8 +736,12 @@ static int remote_chat_stream(const char *base_url,
                  (double)temperature, (double)top_p, (double)min_p);
     }
     dstudio_remote_buf_puts(&body, num);
+    /* The admitted model owns its output budget. A non-positive runtime
+     * sentinel omits max_tokens entirely (until EOS); a positive caller request
+     * is forwarded unchanged so no transport-side cap can truncate a long
+     * structured tool call or report. */
     int mt = max_tokens;
-    if (cloud && mt > 8192) mt = 8192;
+    if (mt == INT32_MAX) mt = 0; /* runtime uncapped sentinel: omit max_tokens */
     if (mt > 0) {
         snprintf(num, sizeof(num), ",\"max_tokens\":%d", mt);
         dstudio_remote_buf_puts(&body, num);

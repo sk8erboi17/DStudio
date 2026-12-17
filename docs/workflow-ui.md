@@ -60,6 +60,11 @@ Actual activity replaces the indicator. Closing the view, leaving Activity or
 inspecting another phase stops its timer. Reduced-motion preferences use a static
 indicator and phrase.
 
+For host-side parallel GSA/RSA/subagent orchestration and main-Agent subagent
+delegation, see [ORCHESTRATOR.md](ORCHESTRATOR.md). The RSA/GSA view itself
+continues to drive one live conversation run; orchestrated jobs are queued
+through the host API and expose their own transcripts/results.
+
 ## UI verification
 
 The browser test runs the production UI with explicitly simulated native HTTP

@@ -40,7 +40,7 @@ SRC      := src/dstudio.c
 # static — same pattern as the GSA/RSA .cfrag includes). Listed as build
 # prerequisites so editing a domain file triggers a rebuild.
 SUBSRC   := $(wildcard src/dstudio_*.c) src/harness/design/design_system_catalog.h extension/remote/dstudio_wire_string.h extension/remote/dstudio_json_tokens.h
-EXT_SUBSRC := $(wildcard src/harness/gsa/*.cfrag src/harness/rsa/*.cfrag)
+EXT_SUBSRC := $(wildcard src/harness/gsa/*.cfrag src/harness/rsa/*.cfrag src/harness/orchestrator/*.cfrag)
 APP      := src/app.cc
 HDR      := src/webview.h
 PAGE     := web/index.html
@@ -97,7 +97,7 @@ ifeq ($(UNAME),Linux)
   APP_LDFLAGS += -pthread
 endif
 
-.PHONY: all run check check-fast check-real test-task-graph-unit test-task-graph-http test-task-graph-bench-validate test-task-graph-real test-task-graph-reliability-real test-task-graph-cli-competitors-real test-lan-unit test-remote-utf8 test-cowork test-cowork-unit test-document-table-scale test-cowork-browser test-cowork-http test-cowork-bench-validate test-design-build-freshness test-design-self test-design-controls test-design-disclosure test-design-interrupt test-design-resume test-design-runtime test-design-bench-validate test-design-release test-image-pipeline test-image-runtime test-ideogram-vae-mps test-hunyuan-sdpa-mps test-frontend-unit test-ui-browser test-ui-live-vision test-ui-plan test-ui-gsa test-ui-rsa test-rsa-collectors test-table-ascii test-markdown-math test-video-open-weight test-http-lan test-gsa-bench-validate test-real-cowork test-real-cowork-resume test-real-cowork-long test-real-design test-real-design-long test-real-ascii-diagrams test-real-math-explanations test-real-pdf-rag test-real-search-research test-real-roadmap-quality test-real-remote test-macos-bundle dist-macos clean app windows install-desktop uninstall-desktop
+.PHONY: all run check check-fast check-real test-task-graph-unit test-task-graph-http test-task-graph-bench-validate test-task-graph-real test-task-graph-reliability-real test-task-graph-cli-competitors-real test-lan-unit test-remote-utf8 test-cowork test-cowork-unit test-document-table-scale test-cowork-browser test-cowork-http test-cowork-bench-validate test-design-build-freshness test-design-self test-design-controls test-design-disclosure test-design-interrupt test-design-resume test-design-runtime test-design-bench-validate test-design-release test-image-pipeline test-image-runtime test-ideogram-vae-mps test-hunyuan-sdpa-mps test-frontend-unit test-ui-browser test-ui-live-vision test-ui-plan test-ui-gsa test-ui-rsa test-rsa-collectors test-orchestrator-host test-orchestrator-cloud-live test-table-ascii test-markdown-math test-video-open-weight test-http-lan test-gsa-bench-validate test-real-cowork test-real-cowork-resume test-real-cowork-long test-real-design test-real-design-long test-real-ascii-diagrams test-real-math-explanations test-real-pdf-rag test-real-search-research test-real-roadmap-quality test-real-remote test-macos-bundle dist-macos clean app windows install-desktop uninstall-desktop
 
 # One `make` gives the right artifact per platform, both branded with the same
 # logo: the double-clickable bundle on macOS, the windowed binary on Linux.
@@ -1834,7 +1834,19 @@ test-ui-rsa:
 test-ui-workflow:
 	@DSTUDIO_TEST_BROWSER=webkit node tests/browser/ui_workflow_playwright_test.mjs
 	@DSTUDIO_TEST_BROWSER=chromium node tests/browser/ui_workflow_playwright_test.mjs
-test-ui-browser: test-ui-workflow
+test-ui-subagent:
+	@node tests/browser/ui_subagent_delegation_playwright_test.mjs
+	@DSTUDIO_TEST_BROWSER=webkit node tests/browser/ui_subagent_delegation_playwright_test.mjs
+test-ui-browser: test-ui-workflow test-ui-subagent
+
+test-orchestrator-host: $(TEST_SERVER)
+	@node tests/integration/orchestrator_host_test.mjs $(TEST_SERVER)
+
+# REAL cloud inference, explicit and billed: host orchestrator GSA/RSA/agent.
+# Pass ORCHESTRATOR_CLOUD_ARGS, e.g. --workspace DIR --mode all.
+.PHONY: test-orchestrator-cloud-live
+test-orchestrator-cloud-live:
+	@node tests/live/orchestrator_cloud_heavy_test.mjs $(ORCHESTRATOR_CLOUD_ARGS)
 
 test-rsa-collectors:
 	@if command -v node >/dev/null 2>&1; then node tests/integration/rsa_collectors_matrix_test.mjs; else echo "node missing: NOT RUN RSA collector tests"; exit 1; fi
@@ -1883,7 +1895,7 @@ test-gsa-bench-validate:
 test-gsa-cloud-live:
 	@node tests/live/gsa_cloud_loop_test.mjs $(GSA_CLOUD_ARGS)
 
-check-fast: $(BIN) test-task-graph-unit test-task-graph-http test-task-graph-bench-validate test-lan-unit test-remote-utf8 test-cowork test-cowork-bench-validate test-design-runtime test-design-bench-validate test-design-release test-image-pipeline test-frontend-unit test-ui-browser test-ui-plan test-ui-gsa test-ui-rsa test-rsa-collectors test-table-ascii test-markdown-math test-video-checkout test-http-lan test-gsa-bench-validate
+check-fast: $(BIN) test-task-graph-unit test-task-graph-http test-task-graph-bench-validate test-lan-unit test-remote-utf8 test-cowork test-cowork-bench-validate test-design-runtime test-design-bench-validate test-design-release test-image-pipeline test-frontend-unit test-ui-browser test-ui-plan test-ui-gsa test-ui-rsa test-rsa-collectors test-orchestrator-host test-table-ascii test-markdown-math test-video-checkout test-http-lan test-gsa-bench-validate
 
 test-real-search-research: $(TEST_SERVER)
 	@command -v node >/dev/null 2>&1 || (echo "node missing: real Search/DeepResearch tests require node" && exit 1)

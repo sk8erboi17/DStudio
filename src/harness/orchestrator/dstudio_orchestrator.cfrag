@@ -1,0 +1,2168 @@
+/* Host-owned general workflow orchestrator.
+ *
+ * One bounded pool of native ds4-agent-jsonl processes executes queued GSA,
+ * RSA and delegated subagent jobs. Each worker has isolated workspace,
+ * transcript, process and model-request relay slot; no worker shares the
+ * browser's single Agent transcript or global engine child. GSA/RSA phase
+ * validation and persistence still run through the existing host handlers
+ * (api_gsa_start, api_gsa_phase, api_rsa_start, api_rsa_phase), which remain the single filesystem authority. The
+ * model transport worker is the same bounded helper used by the main runtime.
+ *
+ * Concurrency is a resource lease: at most orch_max_concurrency worker
+ * processes exist (each holds at most one in-flight model request), and every
+ * queue entry waits without starting a process until a worker is free.
+ * Remote providers only: a local full-model runtime would replicate weights
+ * and KV per worker, so the pool refuses it instead of silently thrashing.
+ */
+
+#define ORCH_MAX_WORKERS 4
+#define ORCH_MAX_JOBS 64
+#define ORCH_TRANSCRIPT_CAP (4u * 1024u * 1024u)
+#define ORCH_EVENT_LINE_MAX (2u * 1024u * 1024u)
+#define ORCH_PROMPT_MAX (4u * 1024u * 1024u)
+#define ORCH_OUT_MAX (4u * 1024u * 1024u)
+#define ORCH_CTX_SIZE 131072
+#define ORCH_PIPE_PASS_BYTES (64u * 1024u)
+
+enum {
+    ORCH_JOB_QUEUED = 0,
+    ORCH_JOB_RUNNING,
+    ORCH_JOB_COMPLETED,
+    ORCH_JOB_FAILED,
+    ORCH_JOB_CANCELED
+};
+
+enum {
+    ORCH_W_FREE = 0,
+    ORCH_W_STARTING,
+    ORCH_W_IDLE,
+    ORCH_W_WORKING,
+    ORCH_W_DYING
+};
+
+enum {
+    ORCH_EV_PLAIN = 0,
+    ORCH_EV_DETECT,
+    ORCH_EV_DISPLAY,
+    ORCH_EV_MODEL,
+    ORCH_EV_DISCARD_LINE
+};
+
+typedef struct orch_job {
+    int used;
+    char id[80];
+    char kind[16];               /* gsa | rsa | subagent */
+    int status;
+    int worker;                  /* index into g_orch_workers, -1 when unassigned */
+    char phase[32];
+    int phase_recovering;
+    int captured_is_text;
+    char captured_phase[32];
+    char *captured_output;
+    char *prompt;                /* current/next turn prompt, owned */
+    unsigned long long turn_from;/* worker transcript offset before current turn */
+    int turn_active;
+    int retry_count;
+    long long retry_at_ms;
+    char workdir[PATH_MAX];
+    char run_id[80];
+    char run_dir[PATH_MAX];
+    char state_path[PATH_MAX];
+    char structure_path[PATH_MAX];
+    char job_dir[PATH_MAX];
+    char result_path[PATH_MAX];
+    char error[512];
+    long long created_ms, started_ms, finished_ms, updated_ms;
+    /* Parent/child delegation for an agent job that can spawn subagents. */
+    char parent_id[80];
+    int spawn_depth;
+    int pending_children;
+    int waiting_for_children;
+    int parent_notified;
+    char *child_results;
+    size_t child_results_len, child_results_cap;
+} orch_job;
+
+typedef struct orch_worker {
+    int used;
+    int slot;                    /* model_rpc slot: index + 1 */
+    pid_t pid;
+    int in_fd, out_fd, err_fd;
+    int state;
+    int ready;
+    int job;                     /* index into g_orch_jobs, -1 when none */
+    long long stop_deadline;
+    char workdir[PATH_MAX];
+    char remote_base[1024];
+    char remote_model[128];
+    char remote_key[256];
+    int think_mode;
+    /* Per-worker transcript ring [tbase, tlen). */
+    char *tbuf;
+    size_t tbase, tlen, tcap;
+    /* stdout event parser */
+    int ev;
+    char header[160];
+    size_t header_len;
+    char *line;
+    size_t line_len, line_cap;
+    unsigned long long model_epoch;
+    char pending[8192];
+    size_t pend_len, pend_used;
+    /* stderr marker scanner */
+    char errline[1024];
+    size_t errline_len;
+    char last_err[256];
+    int turn_error_seen;
+    /* outbound prompt queue */
+    char *out;
+    size_t out_len, out_used, out_cap;
+} orch_worker;
+
+static orch_job g_orch_jobs[ORCH_MAX_JOBS];
+static orch_worker g_orch_workers[ORCH_MAX_WORKERS];
+static char g_orch_remote_base[1024] = "";
+static char g_orch_remote_model[128] = "";
+static char g_orch_remote_key[256] = "";
+static int g_orch_max_concurrency = 2;
+static int g_orch_think_mode = 1; /* 0 off, 1 high, 2 max */
+static int g_orch_seq = 0;
+static int g_orch_initialized = 0;
+
+static long long orch_now_ms(void) { return (long long)dstudio_now_ms(); }
+
+static const char *orch_status_name(int s) {
+    return s == ORCH_JOB_QUEUED ? "queued" :
+           s == ORCH_JOB_RUNNING ? "running" :
+           s == ORCH_JOB_COMPLETED ? "complete" :
+           s == ORCH_JOB_FAILED ? "failed" :
+           s == ORCH_JOB_CANCELED ? "canceled" : "unknown";
+}
+
+static const char *orch_worker_state_name(int s) {
+    return s == ORCH_W_FREE ? "free" :
+           s == ORCH_W_STARTING ? "starting" :
+           s == ORCH_W_IDLE ? "idle" :
+           s == ORCH_W_WORKING ? "working" :
+           s == ORCH_W_DYING ? "dying" : "unknown";
+}
+
+static int orch_safe_text(const char *s, int allow_space) {
+    if (!s) return 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p < 0x20 || *p == 0x7f) return 0;
+        if (!allow_space && (*p == ' ' || *p == '\t')) return 0;
+    }
+    return 1;
+}
+
+static int orch_update_config(const char *body, char *err, size_t errsz) {
+    char value[1024];
+    if (json_get_string(body, "remoteBaseUrl", value, sizeof value)) {
+        if ((strncmp(value, "http://", 7) && strncmp(value, "https://", 8)) ||
+            !orch_safe_text(value, 0) || strlen(value) >= sizeof g_orch_remote_base) {
+            snprintf(err, errsz, "remoteBaseUrl must be a safe http:// or https:// endpoint");
+            return 0;
+        }
+        cstr_copy(g_orch_remote_base, sizeof g_orch_remote_base, value);
+    }
+    if (json_get_string(body, "remoteModel", value, sizeof value)) {
+        if (!value[0] || !orch_safe_text(value, 0) || strlen(value) >= sizeof g_orch_remote_model) {
+            snprintf(err, errsz, "remoteModel is invalid");
+            return 0;
+        }
+        cstr_copy(g_orch_remote_model, sizeof g_orch_remote_model, value);
+    }
+    if (json_get_string(body, "remoteApiKey", value, sizeof value)) {
+        if (!orch_safe_text(value, 0) || strlen(value) >= sizeof g_orch_remote_key) {
+            snprintf(err, errsz, "remoteApiKey contains invalid characters");
+            return 0;
+        }
+        cstr_copy(g_orch_remote_key, sizeof g_orch_remote_key, value);
+    }
+    long v = 0;
+    int r = json_get_int(body, "maxConcurrency", 1, ORCH_MAX_WORKERS, &v);
+    if (r < 0) { snprintf(err, errsz, "maxConcurrency must be an integer in [1,%d]", ORCH_MAX_WORKERS); return 0; }
+    if (r > 0) g_orch_max_concurrency = (int)v;
+    if (json_get_string(body, "think", value, sizeof value)) {
+        if (!strcmp(value, "off") || !strcmp(value, "none") || !strcmp(value, "nothink")) g_orch_think_mode = 0;
+        else if (!strcmp(value, "high") || !strcmp(value, "on") || !strcmp(value, "think")) g_orch_think_mode = 1;
+        else if (!strcmp(value, "max") || !strcmp(value, "think-max")) g_orch_think_mode = 2;
+        else { snprintf(err, errsz, "think must be off, high or max"); return 0; }
+    }
+    return 1;
+}
+
+static int orch_config_ready(char *err, size_t errsz) {
+    if (!g_orch_remote_base[0] || !g_orch_remote_model[0]) {
+        snprintf(err, errsz,
+                 "orchestrator remote connection is not configured: send remoteBaseUrl and remoteModel (and remoteApiKey for cloud)");
+        return 0;
+    }
+    if (!strncmp(g_orch_remote_base, "https://", 8) && !g_orch_remote_key[0]) {
+        snprintf(err, errsz, "an https remote endpoint requires remoteApiKey");
+        return 0;
+    }
+    return 1;
+}
+
+/* ---------- bounded buffers ---------- */
+
+static int orch_transcript_append(orch_worker *w, const char *data, size_t n) {
+    if (!n) return 1;
+    if (!w->tcap) {
+        w->tcap = 65536;
+        w->tbuf = malloc(w->tcap);
+        if (!w->tbuf) { w->tcap = 0; return 0; }
+        w->tbase = w->tlen = 0;
+    }
+    size_t cur = w->tlen - w->tbase;
+    if (cur + n > w->tcap && w->tcap < ORCH_TRANSCRIPT_CAP) {
+        size_t want = w->tcap * 2;
+        while (want < cur + n && want < ORCH_TRANSCRIPT_CAP) want *= 2;
+        if (want > ORCH_TRANSCRIPT_CAP) want = ORCH_TRANSCRIPT_CAP;
+        if (want > w->tcap) {
+            char *grown = realloc(w->tbuf, want);
+            if (grown) { w->tbuf = grown; w->tcap = want; }
+        }
+    }
+    if (n >= w->tcap) {
+        w->tbase = w->tlen + n - w->tcap;
+        w->tlen += n;
+        memcpy(w->tbuf, data + n - w->tcap, w->tcap);
+        return 1;
+    }
+    cur = w->tlen - w->tbase;
+    if (cur + n > w->tcap) {
+        size_t drop = cur + n - w->tcap;
+        memmove(w->tbuf, w->tbuf + drop, cur - drop);
+        w->tbase += drop;
+        cur -= drop;
+    }
+    memcpy(w->tbuf + cur, data, n);
+    w->tlen += n;
+    return 1;
+}
+
+static int orch_line_append(orch_worker *w, const char *data, size_t n) {
+    if (w->line_len + n > ORCH_EVENT_LINE_MAX) return 0;
+    if (w->line_len + n + 1 > w->line_cap) {
+        size_t cap = w->line_cap ? w->line_cap * 2 : 4096;
+        while (cap < w->line_len + n + 1) cap *= 2;
+        char *grown = realloc(w->line, cap);
+        if (!grown) return 0;
+        w->line = grown; w->line_cap = cap;
+    }
+    if (!w->line) return 0;
+    memcpy(w->line + w->line_len, data, n);
+    w->line_len += n;
+    w->line[w->line_len] = '\0';
+    return 1;
+}
+
+static int orch_out_append(orch_worker *w, const char *data, size_t n) {
+    if (!n) return 1;
+    if (w->out_len + n > ORCH_OUT_MAX) return 0;
+    if (w->out_len + n > w->out_cap) {
+        size_t cap = w->out_cap ? w->out_cap * 2 : 8192;
+        while (cap < w->out_len + n) cap *= 2;
+        if (cap > ORCH_OUT_MAX) cap = ORCH_OUT_MAX;
+        char *grown = realloc(w->out, cap);
+        if (!grown) return 0;
+        w->out = grown; w->out_cap = cap;
+    }
+    memcpy(w->out + w->out_len, data, n);
+    w->out_len += n;
+    return 1;
+}
+
+static void orch_worker_clear_io(orch_worker *w) {
+    if (w->in_fd >= 0) close(w->in_fd);
+    if (w->out_fd >= 0) close(w->out_fd);
+    if (w->err_fd >= 0) close(w->err_fd);
+    free(w->tbuf); free(w->line); free(w->out);
+    memset(w, 0, sizeof *w);
+    w->slot = -1; w->job = -1; w->in_fd = w->out_fd = w->err_fd = -1;
+}
+
+
+/* ---------- persistence ---------- */
+
+static int orch_job_json_fields(json_dyn_buf *b, const orch_job *j) {
+    int ok = json_dyn_puts(b, "{\"id\":") && json_dyn_put_escaped(b, j->id) &&
+             json_dyn_puts(b, ",\"kind\":") && json_dyn_put_escaped(b, j->kind) &&
+             json_dyn_puts(b, ",\"status\":") && json_dyn_put_escaped(b, orch_status_name(j->status)) &&
+             json_dyn_puts(b, ",\"phase\":") && json_dyn_put_escaped(b, j->phase) &&
+             json_dyn_puts(b, ",\"worker\":");
+    if (ok) ok = j->worker >= 0 ? json_dyn_printf(b, "%d", j->worker) : json_dyn_puts(b, "null");
+    if (ok) ok = json_dyn_puts(b, ",\"parentId\":") && json_dyn_put_escaped(b, j->parent_id) &&
+             json_dyn_puts(b, ",\"runId\":") && json_dyn_put_escaped(b, j->run_id) &&
+             json_dyn_puts(b, ",\"workdir\":") && json_dyn_put_escaped(b, j->workdir) &&
+             json_dyn_puts(b, ",\"runDir\":") && json_dyn_put_escaped(b, j->run_dir) &&
+             json_dyn_puts(b, ",\"statePath\":") && json_dyn_put_escaped(b, j->state_path) &&
+             json_dyn_puts(b, ",\"structurePath\":") && json_dyn_put_escaped(b, j->structure_path) &&
+             json_dyn_puts(b, ",\"jobDir\":") && json_dyn_put_escaped(b, j->job_dir) &&
+             json_dyn_puts(b, ",\"resultPath\":") && json_dyn_put_escaped(b, j->result_path) &&
+             json_dyn_puts(b, ",\"error\":") && json_dyn_put_escaped(b, j->error) &&
+             json_dyn_printf(b, ",\"createdMs\":%lld,\"startedMs\":%lld,\"finishedMs\":%lld,\"updatedMs\":%lld",
+                             j->created_ms, j->started_ms, j->finished_ms, j->updated_ms);
+    return ok && json_dyn_puts(b, "}");
+}
+
+static void orch_job_persist(orch_job *j) {
+    if (!j->job_dir[0]) return;
+    j->updated_ms = orch_now_ms();
+    json_dyn_buf b = {0};
+    if (!orch_job_json_fields(&b, j) || !b.ptr) { free(b.ptr); return; }
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "%s/job.json", j->job_dir);
+    mkpath(j->job_dir);
+    jsonl_write_file(path, b.ptr, b.len);
+    free(b.ptr);
+}
+
+static void orch_job_event(orch_job *j, const char *type, const char *detail) {
+    if (!j->job_dir[0]) return;
+    mkpath(j->job_dir);
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "%s/events.jsonl", j->job_dir);
+    json_dyn_buf b = {0};
+    if (!json_dyn_printf(&b, "{\"ts\":%lld,\"jobId\":", orch_now_ms()) ||
+        !json_dyn_put_escaped(&b, j->id) ||
+        !json_dyn_puts(&b, ",\"type\":") || !json_dyn_put_escaped(&b, type) ||
+        !json_dyn_puts(&b, ",\"phase\":") || !json_dyn_put_escaped(&b, j->phase) ||
+        !json_dyn_puts(&b, ",\"detail\":") || !json_dyn_put_escaped(&b, detail ? detail : "") ||
+        !json_dyn_puts(&b, "}\n")) { free(b.ptr); return; }
+    FILE *f = fopen(path, "ab");
+    if (f) { fwrite(b.ptr, 1, b.len, f); fflush(f); fclose(f); }
+    free(b.ptr);
+}
+
+static void orch_job_write_transcript(orch_job *j, const orch_worker *w) {
+    if (!j || !j->job_dir[0] || !w) return;
+    char path[PATH_MAX];
+    snprintf(path, sizeof path, "%s/transcript.log", j->job_dir);
+    mkpath(j->job_dir);
+    if (!w->tbuf || w->tlen <= w->tbase) { jsonl_write_file(path, "", 0); return; }
+    jsonl_write_file(path, w->tbuf, w->tlen - w->tbase);
+}
+
+/* ---------- job/worker lookup ---------- */
+
+static int orch_job_find(const char *id) {
+    if (!id || !id[0]) return -1;
+    for (int i = 0; i < ORCH_MAX_JOBS; i++)
+        if (g_orch_jobs[i].used && !strcmp(g_orch_jobs[i].id, id)) return i;
+    return -1;
+}
+
+
+static int orch_free_job_index(void) {
+    for (int i = 0; i < ORCH_MAX_JOBS; i++) if (!g_orch_jobs[i].used) return i;
+    /* Bounded history: reclaim the oldest terminal record; its durable files stay. */
+    int best = -1;
+    long long best_ms = 0;
+    for (int i = 0; i < ORCH_MAX_JOBS; i++) {
+        orch_job *j = &g_orch_jobs[i];
+        if (j->status == ORCH_JOB_QUEUED || j->status == ORCH_JOB_RUNNING) continue;
+        if (best < 0 || j->updated_ms < best_ms) { best = i; best_ms = j->updated_ms; }
+    }
+    if (best >= 0) {
+        free(g_orch_jobs[best].captured_output);
+        free(g_orch_jobs[best].prompt);
+        free(g_orch_jobs[best].child_results);
+        memset(&g_orch_jobs[best], 0, sizeof g_orch_jobs[best]);
+        g_orch_jobs[best].worker = -1;
+    }
+    return best;
+}
+
+static int orch_new_job_id(char *out, size_t outsz) {
+    snprintf(out, outsz, "orch-%llu-%d", dstudio_now_ms(), ++g_orch_seq);
+    return out[0] != '\0';
+}
+
+/* ---------- worker event parsing ---------- */
+
+static int orch_worker_alive(pid_t runtime, int runtime_fd) {
+    for (int i = 0; i < ORCH_MAX_WORKERS; i++) {
+        orch_worker *w = &g_orch_workers[i];
+        if (w->used && w->pid == runtime && w->in_fd == runtime_fd &&
+            w->state != ORCH_W_FREE && w->state != ORCH_W_DYING) return 1;
+    }
+    return 0;
+}
+
+static int orch_model_header_status(const char *p, size_t n, int *id) {
+    static const char type[] = "\x1e{\"type\":\"model_request\"";
+    static const char before_id[] = ",\"id\":";
+    static const char before_body[] = ",\"body\":";
+    const char *q = p;
+    size_t at = 0;
+    for (size_t i = 0; i < sizeof type - 1; i++, at++) {
+        if (at == n) return 0;
+        if (q[at] != type[i]) return -1;
+    }
+    for (size_t i = 0; i < sizeof before_id - 1; i++, at++) {
+        if (at == n) return 0;
+        if (q[at] != before_id[i]) return -2;
+    }
+    size_t first = at;
+    unsigned value = 0;
+    while (at < n && q[at] >= '0' && q[at] <= '9') {
+        unsigned digit = (unsigned)(q[at] - '0');
+        if (value > ((unsigned)INT_MAX - digit) / 10 || (at > first && q[first] == '0')) return -2;
+        value = value * 10 + digit; at++;
+    }
+    if (at == n) return 0;
+    if (at == first) return -2;
+    for (size_t i = 0; i < sizeof before_body - 1; i++, at++) {
+        if (at == n) return 0;
+        if (q[at] != before_body[i]) return -2;
+    }
+    *id = (int)value;
+    return at == n ? 1 : -2;
+}
+
+static void orch_job_fail(orch_job *j, const char *message);
+static void orch_worker_waiting(orch_worker *w);
+static void orch_worker_turn_end(orch_worker *w);
+static void orch_worker_release(orch_worker *w, int stop_process, const char *reason);
+static int orch_create_subagent_child(int parent_idx, const char *role, const char *task,
+                                      char *err, size_t errsz);
+static void orch_parent_child_done(orch_job *child, int failed, const char *detail);
+static void orch_parent_try_resume(orch_job *parent);
+static void orch_notify_parent_once(orch_job *child, int failed, const char *detail);
+static char *orch_build_task_prompt(const char *kind, const char *workdir, const char *role,
+                                    const char *task);
+static int orch_job_prepare_common(int idx, const char *kind, const char *workdir, char *err, size_t errsz);
+static char *orch_token_string_alloc(const char *json, const dtg_json_token *t);
+static char *orch_json_string_alloc(const char *json, const char *key);
+
+static void orch_handle_event_line(orch_worker *w, const char *line) {
+    if (!line || (unsigned char)line[0] != 0x1e) return;
+    if (w->job < 0 || w->job >= ORCH_MAX_JOBS) return;
+    orch_job *j = &g_orch_jobs[w->job];
+    if (!j->used) return;
+    const char *json = line + 1;
+    char *type = orch_json_string_alloc(json, "type");
+    if (!type) return;
+    if (!strcmp(type, "question")) {
+        char *qid = orch_json_string_alloc(json, "id");
+        if (qid && !strcmp(qid, "subagent") && !strcmp(j->kind, "agent") && j->spawn_depth < 1) {
+            const size_t cap = 4096;
+            dtg_json_token *tokens = calloc(cap, sizeof *tokens);
+            char err[256] = "";
+            int count = tokens && strlen(json) <= 256u * 1024u &&
+                        dtg_json_validate_complete(json, '{', err, sizeof err)
+                ? dtg_json_tokenize(json, strlen(json), tokens, (int)cap) : 0;
+            int qat = count > 0 ? dtg_json_object_field(json, tokens, count, 0, "questions") : -1;
+            int valid = qat >= 0 && tokens[qat].type == DTG_JSON_ARRAY;
+            int created = 0;
+            if (valid) {
+                for (int i = qat + 1; i < count && tokens[i].start < tokens[qat].end; i++) {
+                    if (tokens[i].parent != qat) continue;
+                    if (tokens[i].type != DTG_JSON_OBJECT) { valid = 0; break; }
+                    int rat = dtg_json_object_field(json, tokens, count, i, "role");
+                    int tat = dtg_json_object_field(json, tokens, count, i, "task");
+                    char *role = rat >= 0 ? orch_token_string_alloc(json, &tokens[rat]) : strdup("worker");
+                    char *task = tat >= 0 ? orch_token_string_alloc(json, &tokens[tat]) : NULL;
+                    if (!role || !task || !task[0] || strlen(task) > 131072 || tokens[tat].type != DTG_JSON_STRING) {
+                        free(role); free(task); valid = 0; break;
+                    }
+                    if (created >= 4) { free(role); free(task); valid = 0; break; }
+                    char cerr[256] = "";
+                    if (orch_create_subagent_child(w->job, role, task, cerr, sizeof cerr) < 0) {
+                        free(role); free(task);
+                        cstr_copy(j->error, sizeof j->error, cerr[0] ? cerr : "could not create delegated subagent");
+                        valid = 0; break;
+                    }
+                    created++;
+                    free(role); free(task);
+                }
+            }
+            free(tokens);
+            if (!valid || created == 0) {
+                char msg[400];
+                snprintf(msg, sizeof msg, "invalid subagent delegation request: %s",
+                         !valid ? (err[0] ? err : "questions must be an array of {role, task} objects") : "no tasks");
+                orch_job_fail(j, msg);
+                orch_worker_release(w, 1, "invalid delegation");
+            }
+            free(qid);
+            free(type);
+            return;
+        }
+        free(qid);
+    } else if (!strcmp(type, "status")) {
+        char *state = orch_json_string_alloc(json, "state");
+        if (state && !strcmp(state, "error")) {
+            char *err = orch_json_string_alloc(json, "error");
+            if (err && err[0]) cstr_copy(w->last_err, sizeof w->last_err, err);
+            free(err);
+        }
+        free(state);
+    } else if (!strcmp(type, "gsa_phase")) {
+        char *phase = orch_json_string_alloc(json, "phase");
+        char *payload = orch_json_string_alloc(json, "payloadJson");
+        if (phase && payload) {
+            char norm[32];
+            cstr_copy(norm, sizeof norm, phase);
+            for (char *q = norm; *q; q++) *q = (char)tolower((unsigned char)*q);
+            free(j->captured_output);
+            j->captured_output = strdup(payload);
+            cstr_copy(j->captured_phase, sizeof j->captured_phase, norm);
+            j->captured_is_text = 0;
+        }
+        free(phase); free(payload);
+    }
+    free(type);
+}
+
+static char *orch_token_string_alloc(const char *json, const dtg_json_token *t) {
+    if (!t || t->type != DTG_JSON_STRING || t->end < t->start) return NULL;
+    size_t cap = (size_t)(t->end - t->start) + 2;
+    char *out = malloc(cap);
+    if (!out) return NULL;
+    if (!dtg_json_token_string(json, t, out, cap)) { free(out); return NULL; }
+    return out;
+}
+
+static char *orch_json_string_alloc(const char *json, const char *key) {
+    if (!json || !key || !key[0]) return NULL;
+    char pat[96];
+    snprintf(pat, sizeof pat, "\"%s\"", key);
+    const char *p = json;
+    size_t plen = strlen(pat);
+    while ((p = strstr(p, pat)) != NULL) {
+        const char *q = p + plen;
+        while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+        if (*q != ':') { p += plen; continue; }
+        q++;
+        while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+        if (*q != '"') return NULL;
+        const char *start = q++;
+        while (*q) {
+            if (*q == '"') return dstudio_wire_string(start, q + 1);
+            if (*q++ == '\\') { if (!*q) return NULL; q++; }
+        }
+        return NULL;
+    }
+    return NULL;
+}
+
+static void orch_protocol_fail(orch_worker *w, const char *reason) {
+    if (w->job >= 0 && w->job < ORCH_MAX_JOBS) {
+        orch_job *j = &g_orch_jobs[w->job];
+        if (j->used && j->status == ORCH_JOB_RUNNING) orch_job_fail(j, reason);
+    }
+    cstr_copy(w->last_err, sizeof w->last_err, reason);
+    orch_worker_release(w, 1, reason);
+}
+
+static int orch_worker_stdout_can_drain(orch_worker *w) {
+    if (w->ev != ORCH_EV_MODEL) return 1;
+    return model_rpc_input_room(w->model_epoch) != 0;
+}
+
+static size_t orch_parse_stdout(orch_worker *w, const char *data, size_t n) {
+    size_t used = 0;
+    while (used < n) {
+        if (w->state == ORCH_W_DYING || w->state == ORCH_W_FREE) return used;
+        if (w->ev == ORCH_EV_PLAIN) {
+            const char *rs = memchr(data + used, 0x1e, n - used);
+            size_t plain = rs ? (size_t)(rs - data) - used : n - used;
+            if (plain) orch_transcript_append(w, data + used, plain);
+            used += plain;
+            if (!rs) break;
+            w->header[0] = 0x1e; w->header_len = 1;
+            used++;
+            w->ev = ORCH_EV_DETECT;
+            continue;
+        }
+        if (w->ev == ORCH_EV_DETECT) {
+            if (w->header_len >= sizeof w->header - 1) {
+                orch_protocol_fail(w, "worker model request header exceeds its limit");
+                return used;
+            }
+            w->header[w->header_len++] = data[used++];
+            int id = 0;
+            int st = orch_model_header_status(w->header, w->header_len, &id);
+            if (st == -2) {
+                orch_protocol_fail(w, "invalid worker model request header");
+                return used;
+            }
+            if (st == -1) {
+                if (!orch_line_append(w, w->header, w->header_len)) {
+                    orch_protocol_fail(w, "worker display event exceeds its line limit");
+                    return used;
+                }
+                w->ev = ORCH_EV_DISPLAY;
+                if (w->header[w->header_len - 1] == '\n') {
+                    orch_handle_event_line(w, w->line);
+                    orch_transcript_append(w, w->line, w->line_len);
+                    orch_transcript_append(w, "\n", 1);
+                    w->line_len = 0;
+                    w->ev = ORCH_EV_PLAIN;
+                }
+                continue;
+            }
+            if (st == 1) {
+                if (!model_rpc_start_for(w->slot, w->pid, w->in_fd, orch_worker_alive,
+                                         id, NULL, 1, w->remote_base, w->remote_key)) {
+                    model_rpc_send_start_error_for(w->slot, w->pid, w->in_fd, orch_worker_alive,
+                                                   id, "Could not admit the internal model request for this worker");
+                    w->ev = ORCH_EV_DISCARD_LINE;
+                } else {
+                    w->model_epoch = model_rpc_slot_input_epoch(w->slot);
+                    w->ev = ORCH_EV_MODEL;
+                }
+                continue;
+            }
+            continue;
+        }
+        if (w->ev == ORCH_EV_MODEL) {
+            size_t room = model_rpc_input_room(w->model_epoch);
+            if (!room) break;
+            const char *nl = memchr(data + used, '\n', n - used);
+            size_t count = nl ? (size_t)(nl - data) + 1 - used : n - used;
+            if (count > room) count = room;
+            size_t got = model_rpc_input_append(w->model_epoch, data + used, count);
+            if (!got) break;
+            int newline = data[used + got - 1] == '\n';
+            used += got;
+            if (newline) w->ev = ORCH_EV_PLAIN;
+            continue;
+        }
+        if (w->ev == ORCH_EV_DISCARD_LINE) {
+            const char *nl = memchr(data + used, '\n', n - used);
+            if (!nl) { used = n; break; }
+            used = (size_t)(nl - data) + 1;
+            w->ev = ORCH_EV_PLAIN;
+            continue;
+        }
+        if (w->ev == ORCH_EV_DISPLAY) {
+            const char *nl = memchr(data + used, '\n', n - used);
+            size_t count = nl ? (size_t)(nl - data) + 1 - used : n - used;
+            size_t content = nl ? count - 1 : count;
+            if (content && !orch_line_append(w, data + used, content)) {
+                orch_protocol_fail(w, "worker display event exceeds its line limit");
+                w->ev = ORCH_EV_DISCARD_LINE;
+                continue;
+            }
+            if (nl) {
+                orch_handle_event_line(w, w->line);
+                orch_transcript_append(w, w->line, w->line_len);
+                orch_transcript_append(w, "\n", 1);
+                w->line_len = 0;
+                w->ev = ORCH_EV_PLAIN;
+                used += count;
+            } else {
+                used = n;
+            }
+            continue;
+        }
+    }
+    return used;
+}
+
+static void orch_read_stdout(orch_worker *w) {
+    if (w->out_fd < 0) return;
+    size_t budget = ORCH_PIPE_PASS_BYTES;
+    while (budget && w->used && w->out_fd >= 0 && orch_worker_stdout_can_drain(w)) {
+        if (w->pend_used < w->pend_len) {
+            size_t count = w->pend_len - w->pend_used;
+            if (count > budget) count = budget;
+            size_t consumed = orch_parse_stdout(w, w->pending + w->pend_used, count);
+            if (!consumed) break;
+            w->pend_used += consumed; budget -= consumed;
+            if (w->pend_used < w->pend_len) break;
+            w->pend_used = w->pend_len = 0;
+            continue;
+        }
+        size_t count = sizeof w->pending;
+        if (count > budget) count = budget;
+        ssize_t n = read(w->out_fd, w->pending, count);
+        if (n > 0) w->pend_len = (size_t)n;
+        else if (n == 0) { close(w->out_fd); w->out_fd = -1; break; }
+        else break;
+    }
+}
+
+static void orch_handle_stderr_line(orch_worker *w, const char *line) {
+    while (*line == '\r' || *line == ' ') line++;
+    if (!strcmp(line, "+DWARFSTAR_WAITING")) {
+        orch_worker_waiting(w);
+        return;
+    }
+    if (!strcmp(line, "+DSTUDIO_TURN_ERROR")) {
+        w->turn_error_seen = 1;
+        return;
+    }
+    if (!strcmp(line, "+DWARFSTAR_QUEUED")) {
+        cstr_copy(w->last_err, sizeof w->last_err, "worker queued a prompt behind an active turn");
+        w->turn_error_seen = 1;
+        return;
+    }
+    if (line[0] && line[0] != 'd' && line[0] != 'W') {
+        /* Keep the last substantive stderr line for an honest failure reason. */
+        cstr_copy(w->last_err, sizeof w->last_err, line);
+    }
+}
+
+static void orch_read_stderr(orch_worker *w) {
+    if (w->err_fd < 0) return;
+    char buf[4096];
+    size_t budget = ORCH_PIPE_PASS_BYTES;
+    while (budget) {
+        size_t count = sizeof buf;
+        if (count > budget) count = budget;
+        ssize_t n = read(w->err_fd, buf, count);
+        if (n <= 0) break;
+        budget -= (size_t)n;
+        for (ssize_t i = 0; i < n; i++) {
+            char c = buf[i];
+            if (c == '\n' || w->errline_len + 1 >= sizeof w->errline) {
+                w->errline[w->errline_len] = '\0';
+                if (w->errline_len) orch_handle_stderr_line(w, w->errline);
+                w->errline_len = 0;
+                if (c != '\n' && w->errline_len + 1 < sizeof w->errline) w->errline[w->errline_len++] = c;
+            } else {
+                w->errline[w->errline_len++] = c;
+            }
+        }
+    }
+}
+
+/* ---------- job phase authority calls ---------- */
+
+static int orch_call_captured(void (*handler)(int, const char *), const char *body,
+                              int *status_out, char *resp, size_t respsz) {
+    json_capture_begin();
+    handler(-1, body ? body : "{}");
+    int status = 0;
+    const char *out = json_capture_end(&status);
+    if (status_out) *status_out = status;
+    size_t n = strlen(out);
+    if (n >= respsz) n = respsz - 1;
+    memcpy(resp, out, n);
+    resp[n] = '\0';
+    return status >= 200 && status < 300;
+}
+
+static char *orch_turn_text(const orch_worker *w, unsigned long long from, int report_only) {
+    if (!w || !w->tbuf || w->tlen <= w->tbase) return NULL;
+    if (from < w->tbase) from = w->tbase;
+    if (from > w->tlen) from = w->tlen;
+    size_t start = (size_t)(from - w->tbase);
+    size_t len = (size_t)(w->tlen - w->tbase) - start;
+    char *out = malloc(len + 1);
+    if (!out) return NULL;
+    const char *src = w->tbuf + start;
+    size_t o = 0;
+    int reasoning = 0, in_tool = 0;
+    for (size_t i = 0; i < len; ) {
+        if ((unsigned char)src[i] == 0x1e) {
+            size_t line_end = i + 1;
+            while (line_end < len && src[line_end] != '\n') line_end++;
+            const char *p = src + i + 1;
+            const char *e = src + line_end;
+            static const char pre[] = "{\"type\":\"";
+            if ((size_t)(e - p) > sizeof pre - 1 && !memcmp(p, pre, sizeof pre - 1)) {
+                p += sizeof pre - 1;
+                const char *ts = p;
+                while (p < e && *p != '"') p++;
+                size_t tl = (size_t)(p - ts);
+                if (tl == 15 && !memcmp(ts, "reasoning_start", 15)) reasoning = 1;
+                else if (tl == 13 && !memcmp(ts, "reasoning_end", 13)) reasoning = 0;
+                else if (tl == 9 && !memcmp(ts, "tool_call", 9)) in_tool = 1;
+                else if (tl == 11 && !memcmp(ts, "tool_result", 11)) in_tool = 0;
+            }
+            i = line_end < len ? line_end + 1 : len;
+            continue;
+        }
+        size_t end = i;
+        while (end < len && src[end] != '\n' && (unsigned char)src[end] != 0x1e) end++;
+        int keep = report_only || (!reasoning && !in_tool);
+        if (keep && end > i) {
+            memcpy(out + o, src + i, end - i);
+            o += end - i;
+        }
+        if (end < len && src[end] == '\n') {
+            if (keep) out[o++] = '\n';
+            end++;
+        }
+        i = end;
+    }
+    out[o] = '\0';
+    /* Drop engine bookkeeping lines and ANSI artifacts; keep model prose only. */
+    char *clean = malloc(o + 1);
+    if (!clean) { free(out); return NULL; }
+    size_t co = 0;
+    for (size_t i = 0; i < o; ) {
+        size_t end = i;
+        while (end < o && out[end] != '\n') end++;
+        const char *line = out + i;
+        size_t ll = end - i;
+        if ((ll >= 14 && !memcmp(line, "saved session ", 14)) ||
+            (ll >= 24 && !memcmp(line, "new remote-model session", 24)) ||
+            (ll >= 22 && !memcmp(line, "compacted remote trans", 22))) {
+            if (co && clean[co - 1] != '\n') clean[co++] = '\n';
+            i = end < o ? end + 1 : o;
+            continue;
+        }
+        if (co > 0 && clean[co - 1] != '\n' && i > 0 && out[i - 1] == '\n' && ll) {
+            /* keep intended line break from source */
+        }
+        memcpy(clean + co, line, ll);
+        co += ll;
+        if (end < o) clean[co++] = '\n';
+        i = end < o ? end + 1 : o;
+    }
+    clean[co] = '\0';
+    free(out);
+    char *begin = clean;
+    char *last_verdict = NULL;
+    char *scan = clean;
+    while ((scan = strstr(scan, "## Verdict")) != NULL) { last_verdict = scan; scan += 2; }
+    if (report_only && last_verdict) begin = last_verdict;
+    while (*begin == '\n' || *begin == '\r' || *begin == ' ' || *begin == '\t') begin++;
+    size_t blen = strlen(begin);
+    while (blen && (begin[blen - 1] == '\n' || begin[blen - 1] == '\r' ||
+                    begin[blen - 1] == ' ' || begin[blen - 1] == '\t')) begin[--blen] = '\0';
+    char *result = blen ? strdup(begin) : NULL;
+    free(clean);
+    return result;
+}
+
+static int orch_text_transient(const char *text) {
+    if (!text) return 0;
+    static const char *needles[] = {
+        "429", "Too Many Requests", "too many requests", "rate limit", "rate-limit",
+        "overloaded", "Overloaded", "HTTP 500", "HTTP 502", "HTTP 503", "HTTP 504",
+        "service unavailable", "Service Unavailable", "connection interrupted",
+        "Connection interrupted", "stream ended before completion",
+        "ended before data: [DONE]", "timed out", "reset by peer", NULL
+    };
+    for (int i = 0; needles[i]; i++) if (strstr(text, needles[i])) return 1;
+    return 0;
+}
+
+static const char *orch_next_phase(const char *kind, const char *phase) {
+    if (!strcmp(kind, "gsa")) {
+        if (!strcmp(phase, "selection")) return "preflight";
+        if (!strcmp(phase, "preflight")) return "validation";
+        if (!strcmp(phase, "validation")) return "report";
+        return "";
+    }
+    if (!strcmp(kind, "rsa")) {
+        if (!strcmp(phase, "inventory")) return "capture";
+        if (!strcmp(phase, "capture")) return "structure";
+        if (!strcmp(phase, "structure")) return "review";
+        return "";
+    }
+    return "";
+}
+
+static char *orch_recovery_prompt(const orch_job *j) {
+    json_dyn_buf b = {0};
+    if (!strcmp(j->kind, "gsa") && !strcmp(j->phase, "report")) {
+        json_dyn_puts(&b, "GSA output recovery. The previous report turn ended without a valid final report. "
+                          "Do not call tools or read files. Use only evidence already present in this session and return the report now, "
+                          "beginning exactly with `## Verdict: confirmed_issue`, `## Verdict: no_issue`, or `## Verdict: inconclusive`. No preamble.");
+        return b.ptr;
+    }
+    if (!strcmp(j->kind, "subagent")) {
+        json_dyn_puts(&b, "The previous turn ended without a final report. Do not call tools. Return your concise final report now, "
+                          "stating verified facts, concrete evidence, changes actually made, and remaining unknowns.");
+        return b.ptr;
+    }
+    const char *requirements = "";
+    if (!strcmp(j->phase, "selection")) requirements = "phase, files, targetUrl, localScripts, hypotheses, stop_if";
+    else if (!strcmp(j->phase, "preflight")) requirements = "phase, hypotheses, validationPlan";
+    else if (!strcmp(j->phase, "validation")) requirements = "phase, findings, validationExecutor, evidenceGraph, workbench";
+    else if (!strcmp(j->phase, "inventory")) requirements = "phase, surface, collectors, claims, unknowns";
+    else if (!strcmp(j->phase, "capture")) requirements = "phase, evidence, routeGraph, claims, remainingUnknowns";
+    else if (!strcmp(j->phase, "structure")) requirements = "phase, sections, structurePath, claims, remainingUnknowns";
+    else if (!strcmp(j->phase, "review")) requirements = "phase, updatedSections, qualityGate, claims, remainingUnknowns";
+    json_dyn_printf(&b,
+        "%s structured-output recovery for phase %s. The previous turn ended without an accepted phase event. "
+        "Do not call any tool except gsa_submit_phase, do not read files, explain, or use Markdown fences. "
+        "Using only evidence already present in this session, build exactly one compact valid JSON object whose phase is \"%s\" "
+        "and whose top-level contract includes: %s. Submit it exactly once with gsa_submit_phase using phase=\"%s\" "
+        "and payload=<the complete JSON object>; do not print it as assistant text, then stop.",
+        !strcmp(j->kind, "rsa") ? "RSA" : "GSA", j->phase, j->phase, requirements, j->phase);
+    return b.ptr;
+}
+
+static void orch_job_fail(orch_job *j, const char *message) {
+    if (!j || !j->used) return;
+    if (j->status == ORCH_JOB_COMPLETED || j->status == ORCH_JOB_CANCELED) return;
+    j->status = ORCH_JOB_FAILED;
+    cstr_copy(j->error, sizeof j->error, message ? message : "job failed");
+    j->finished_ms = orch_now_ms();
+    j->turn_active = 0;
+    j->retry_at_ms = 0;
+    orch_job_persist(j);
+    orch_job_event(j, "failed", j->error);
+    orch_notify_parent_once(j, 1, j->error);
+}
+
+static void orch_job_complete(orch_job *j) {
+    if (!j || !j->used) return;
+    j->status = ORCH_JOB_COMPLETED;
+    j->finished_ms = orch_now_ms();
+    j->turn_active = 0;
+    j->retry_at_ms = 0;
+    j->error[0] = '\0';
+    orch_job_persist(j);
+    orch_job_event(j, "complete", j->result_path);
+    orch_notify_parent_once(j, 0, j->result_path);
+}
+
+static void orch_job_mark_run_incomplete(orch_job *j, const char *reason) {
+    if (!j || (!strcmp(j->kind, "gsa") ? !j->run_dir[0] : !j->run_dir[0])) return;
+    char target_url[1024] = "", target_host[512] = "", parent[PATH_MAX] = "";
+    char structure[PATH_MAX] = "", profile_req[80] = "", profile_eff[80] = "";
+    gsa_state_string_field(j->run_dir, "targetUrl", target_url, sizeof target_url);
+    gsa_state_string_field(j->run_dir, "targetHost", target_host, sizeof target_host);
+    gsa_state_string_field(j->run_dir, "parentRunDir", parent, sizeof parent);
+    gsa_state_string_field(j->run_dir, "structurePath", structure, sizeof structure);
+    gsa_state_string_field(j->run_dir, "profileRequested", profile_req, sizeof profile_req);
+    gsa_state_string_field(j->run_dir, "profileEffective", profile_eff, sizeof profile_eff);
+    int iteration = (int)gsa_state_long_field(j->run_dir, "iteration", 1);
+    char err[512] = "";
+    if (!strcmp(j->kind, "gsa")) {
+        gsa_write_run_state(j->run_dir, j->run_id, "incomplete", j->phase[0] ? j->phase : "start",
+                            iteration, parent, target_url, target_host, reason ? reason : "",
+                            profile_req[0] ? profile_req : NULL, profile_eff[0] ? profile_eff : NULL,
+                            err, sizeof err);
+    } else if (!strcmp(j->kind, "rsa")) {
+        if (!structure[0]) snprintf(structure, sizeof structure, "%s/STRUCTURE.MD", j->workdir);
+        rsa_write_run_state(j->run_dir, j->run_id, "incomplete", j->phase[0] ? j->phase : "start",
+                            iteration, parent, target_url, target_host, structure,
+                            reason ? reason : "",
+                            profile_req[0] ? profile_req : NULL, profile_eff[0] ? profile_eff : NULL,
+                            err, sizeof err);
+    }
+}
+
+static void orch_worker_release(orch_worker *w, int stop_process, const char *reason) {
+    if (!w || !w->used) return;
+    if (w->job >= 0 && w->job < ORCH_MAX_JOBS) {
+        orch_job *j = &g_orch_jobs[w->job];
+        orch_job_write_transcript(j, w);
+        if (j->used) j->worker = -1;
+    }
+    w->job = -1;
+    w->state = ORCH_W_DYING;
+    w->stop_deadline = orch_now_ms() + 3000;
+    model_rpc_cancel_slot(w->slot);
+    if (w->in_fd >= 0) { close(w->in_fd); w->in_fd = -1; }
+    if (w->out_fd >= 0) { close(w->out_fd); w->out_fd = -1; }
+    if (w->err_fd >= 0) { close(w->err_fd); w->err_fd = -1; }
+    w->out_len = w->out_used = 0;
+    w->pend_len = w->pend_used = 0;
+    if (stop_process && w->pid > 0) {
+        cstr_copy(w->last_err, sizeof w->last_err, reason ? reason : "worker stopped");
+#ifndef _WIN32
+        if (kill(-w->pid, SIGTERM) != 0) kill(w->pid, SIGTERM);
+#endif
+    }
+}
+
+static int orch_job_start_turn(orch_worker *w, orch_job *j) {
+    if (!w || !w->used || !j || !j->used || j->status != ORCH_JOB_RUNNING) return 0;
+    if (!j->prompt || !j->prompt[0]) { orch_job_fail(j, "no phase prompt available for this turn"); return 0; }
+    if (w->out_used < w->out_len) return 0;
+    w->out_len = w->out_used = 0;
+    if (!orch_out_append(w, j->prompt, strlen(j->prompt)) || !orch_out_append(w, "\n", 1)) {
+        orch_job_fail(j, "phase prompt exceeds the bounded worker input queue");
+        orch_worker_release(w, 1, "prompt too large");
+        return 0;
+    }
+    j->turn_active = 1;
+    j->turn_from = w->tlen;
+    j->retry_at_ms = 0;
+    j->updated_ms = orch_now_ms();
+    w->turn_error_seen = 0;
+    w->state = ORCH_W_WORKING;
+    return 1;
+}
+
+static void orch_try_start_turn(orch_worker *w) {
+    if (!w || !w->used || !w->ready || w->job < 0 || w->job >= ORCH_MAX_JOBS) return;
+    if (w->state != ORCH_W_IDLE && w->state != ORCH_W_STARTING) return;
+    orch_job *j = &g_orch_jobs[w->job];
+    if (!j->used || j->status != ORCH_JOB_RUNNING || j->turn_active) return;
+    if (j->waiting_for_children || j->pending_children > 0) return;
+    if (j->retry_at_ms && orch_now_ms() < j->retry_at_ms) return;
+    orch_job_start_turn(w, j);
+}
+
+static void orch_job_send_next(orch_worker *w, orch_job *j, char *next_prompt, const char *next_phase) {
+    free(j->prompt);
+    j->prompt = next_prompt;
+    cstr_copy(j->phase, sizeof j->phase, next_phase);
+    j->phase_recovering = 0;
+    j->turn_active = 0;
+    j->retry_count = 0;
+    j->retry_at_ms = 0;
+    free(j->captured_output); j->captured_output = NULL;
+    j->captured_phase[0] = '\0';
+    j->captured_is_text = 0;
+    j->updated_ms = orch_now_ms();
+    orch_job_persist(j);
+    orch_job_event(j, "phase_saved", next_phase);
+    if (w && w->used && w->state == ORCH_W_IDLE) orch_try_start_turn(w);
+}
+
+static void orch_job_save_phase(orch_worker *w, orch_job *j, const char *output) {
+    const int is_gsa = !strcmp(j->kind, "gsa");
+    json_dyn_buf req = {0};
+    int ok = json_dyn_puts(&req, "{\"workdir\":") && json_dyn_put_escaped(&req, j->workdir) &&
+             json_dyn_puts(&req, ",\"runId\":") && json_dyn_put_escaped(&req, j->run_id) &&
+             json_dyn_puts(&req, ",\"phase\":") && json_dyn_put_escaped(&req, j->phase) &&
+             json_dyn_puts(&req, ",\"output\":") && json_dyn_put_escaped(&req, output ? output : "") &&
+             json_dyn_puts(&req, "}");
+    if (!ok || !req.ptr) { free(req.ptr); orch_job_fail(j, "could not prepare phase validation request"); if (w) orch_worker_release(w, 1, "phase save failed"); return; }
+    char *resp = malloc(BODY_MAX);
+    if (!resp) { free(req.ptr); orch_job_fail(j, "out of memory saving phase"); if (w) orch_worker_release(w, 1, "phase save failed"); return; }
+    int status = 0;
+    orch_call_captured(is_gsa ? api_gsa_phase : api_rsa_phase, req.ptr, &status, resp, BODY_MAX);
+    free(req.ptr);
+    int accepted = json_get_bool(resp, "ok");
+    if (!accepted) {
+        char *err = orch_json_string_alloc(resp, "error");
+        char msg[700];
+        snprintf(msg, sizeof msg, "%s %s rejected: %s",
+                 is_gsa ? "GSA" : "RSA", j->phase, err && err[0] ? err : "invalid output");
+        free(err); free(resp);
+        if (!j->phase_recovering) {
+            free(j->captured_output); j->captured_output = NULL;
+            j->captured_phase[0] = '\0';
+            char *recovery = orch_recovery_prompt(j);
+            if (recovery) {
+                free(j->prompt); j->prompt = recovery;
+                j->phase_recovering = 1;
+                j->turn_active = 0;
+                j->updated_ms = orch_now_ms();
+                orch_job_persist(j);
+                orch_job_event(j, "recovery", msg);
+                orch_try_start_turn(w);
+                return;
+            }
+        }
+        orch_job_fail(j, msg);
+        if (w) orch_worker_release(w, 1, "phase rejected");
+        return;
+    }
+    char *state_path = orch_json_string_alloc(resp, "statePath");
+    if (state_path && state_path[0]) cstr_copy(j->state_path, sizeof j->state_path, state_path);
+    char *structure = orch_json_string_alloc(resp, "structurePath");
+    if (structure && structure[0]) cstr_copy(j->structure_path, sizeof j->structure_path, structure);
+    int complete = json_get_bool(resp, "complete");
+    if (complete) {
+        if (is_gsa) snprintf(j->result_path, sizeof j->result_path, "%s/report.md", j->run_dir);
+        else if (j->structure_path[0]) cstr_copy(j->result_path, sizeof j->result_path, j->structure_path);
+        free(state_path); free(structure); free(resp);
+        orch_job_complete(j);
+        if (w && w->used && w->job >= 0 && &g_orch_jobs[w->job] == j) orch_worker_release(w, 1, "job complete");
+        return;
+    }
+    char *next = orch_json_string_alloc(resp, "nextPrompt");
+    if (!next || !next[0]) {
+        free(state_path); free(structure); free(next); free(resp);
+        orch_job_fail(j, "phase saved but the host returned no next prompt");
+        if (w) orch_worker_release(w, 1, "next prompt missing");
+        return;
+    }
+    const char *next_phase = orch_next_phase(j->kind, j->phase);
+    if (!next_phase[0]) {
+        free(state_path); free(structure); free(next); free(resp);
+        orch_job_fail(j, "phase saved but no next phase is defined");
+        if (w) orch_worker_release(w, 1, "next phase missing");
+        return;
+    }
+    free(state_path); free(structure); free(resp);
+    orch_job_send_next(w, j, next, next_phase);
+}
+
+static void orch_job_save_subagent_result(orch_worker *w, orch_job *j, char *text) {
+    if (!text || !text[0]) { free(text); orch_job_fail(j, "subagent turn ended without a final report"); return; }
+    snprintf(j->result_path, sizeof j->result_path, "%s/result.md", j->job_dir);
+    size_t n = strlen(text);
+    int written = jsonl_write_file(j->result_path, text, n);
+    free(text);
+    if (!written) { orch_job_fail(j, "could not save subagent result"); if (w) orch_worker_release(w, 1, "result save failed"); return; }
+    orch_job_complete(j);
+    if (w && w->used && w->job >= 0 && &g_orch_jobs[w->job] == j) orch_worker_release(w, 1, "job complete");
+}
+
+static void orch_worker_turn_end(orch_worker *w) {
+    if (w->job < 0 || w->job >= ORCH_MAX_JOBS) return;
+    orch_job *j = &g_orch_jobs[w->job];
+    if (!j->used || j->status != ORCH_JOB_RUNNING) return;
+
+    char *turn_text = orch_turn_text(w, j->turn_from,
+        !strcmp(j->kind, "gsa") && !strcmp(j->phase, "report"));
+    if (w->turn_error_seen) {
+        w->turn_error_seen = 0;
+        if ((orch_text_transient(turn_text) || orch_text_transient(w->last_err)) && j->retry_count < 3) {
+            j->retry_count++;
+            j->turn_active = 0;
+            j->retry_at_ms = orch_now_ms() + (1500LL << (j->retry_count - 1));
+            w->state = ORCH_W_IDLE;
+            orch_job_event(j, "retry", "transient remote model failure; retrying the same phase prompt");
+            free(turn_text);
+            return;
+        }
+        char msg[700];
+        const char *why = w->last_err[0] ? w->last_err : "worker reported a turn error";
+        if (turn_text && turn_text[0]) {
+            size_t tl = strlen(turn_text);
+            const char *tail = tl > 300 ? turn_text + tl - 300 : turn_text;
+            snprintf(msg, sizeof msg, "worker turn failed: %s (%.300s)", why, tail);
+        } else {
+            snprintf(msg, sizeof msg, "worker turn failed: %s", why);
+        }
+        free(turn_text);
+        orch_job_fail(j, msg);
+        orch_worker_release(w, 1, "turn failed");
+        return;
+    }
+
+    if (!strcmp(j->kind, "agent")) {
+        if (j->pending_children > 0) {
+            j->waiting_for_children = 1;
+            j->turn_active = 0;
+            j->updated_ms = orch_now_ms();
+            orch_job_persist(j);
+            orch_job_event(j, "waiting_children", "waiting for delegated subagent reports");
+            free(turn_text);
+            return;
+        }
+        if (j->child_results_len > 0) {
+            j->waiting_for_children = 1;
+            j->turn_active = 0;
+            free(turn_text);
+            orch_parent_try_resume(j);
+            return;
+        }
+        if (!turn_text || !turn_text[0]) {
+            if (!j->phase_recovering) {
+                char *recovery = orch_recovery_prompt(j);
+                free(turn_text);
+                free(j->prompt); j->prompt = recovery;
+                j->phase_recovering = 1;
+                j->turn_active = 0;
+                j->updated_ms = orch_now_ms();
+                orch_try_start_turn(w);
+                return;
+            }
+            free(turn_text);
+            orch_job_fail(j, "agent turn ended without a final report after one recovery turn");
+            orch_worker_release(w, 1, "agent failed");
+            return;
+        }
+        orch_job_save_subagent_result(w, j, turn_text);
+        return;
+    }
+
+    if (!strcmp(j->kind, "subagent")) {
+        if (!turn_text || !turn_text[0]) {
+            if (!j->phase_recovering) {
+                char *recovery = orch_recovery_prompt(j);
+                free(turn_text);
+                free(j->prompt); j->prompt = recovery;
+                j->phase_recovering = 1;
+                j->turn_active = 0;
+                j->updated_ms = orch_now_ms();
+                orch_try_start_turn(w);
+                return;
+            }
+            free(turn_text);
+            orch_job_fail(j, "subagent turn ended without a final report after one recovery turn");
+            orch_worker_release(w, 1, "subagent failed");
+            return;
+        }
+        orch_job_save_subagent_result(w, j, turn_text);
+        return;
+    }
+
+    if (!strcmp(j->kind, "gsa") && !strcmp(j->phase, "report")) {
+        if (!turn_text || !turn_text[0]) {
+            if (!j->phase_recovering) {
+                char *recovery = orch_recovery_prompt(j);
+                free(turn_text);
+                free(j->prompt); j->prompt = recovery;
+                j->phase_recovering = 1;
+                j->turn_active = 0;
+                j->updated_ms = orch_now_ms();
+                orch_try_start_turn(w);
+                return;
+            }
+            free(turn_text);
+            orch_job_fail(j, "GSA report ended without Markdown after one recovery turn");
+            orch_worker_release(w, 1, "report failed");
+            return;
+        }
+        char *copy = strdup(turn_text);
+        free(turn_text);
+        orch_job_save_phase(w, j, copy);
+        free(copy);
+        return;
+    }
+
+    free(turn_text);
+    if (j->captured_output) {
+        if (j->captured_phase[0] && strcmp(j->captured_phase, j->phase)) {
+            char msg[256];
+            snprintf(msg, sizeof msg, "phase mismatch: expected %s, got %s", j->phase, j->captured_phase);
+            if (!j->phase_recovering) {
+                free(j->captured_output); j->captured_output = NULL;
+                j->captured_phase[0] = '\0';
+                char *recovery = orch_recovery_prompt(j);
+                if (recovery) {
+                    free(j->prompt); j->prompt = recovery;
+                    j->phase_recovering = 1;
+                    j->turn_active = 0;
+                    j->updated_ms = orch_now_ms();
+                    orch_job_event(j, "recovery", "wrong phase submitted; requesting the expected phase once");
+                    orch_try_start_turn(w);
+                    return;
+                }
+            }
+            free(j->captured_output); j->captured_output = NULL;
+            orch_job_fail(j, msg);
+            orch_worker_release(w, 1, "phase mismatch");
+            return;
+        }
+        char *copy = strdup(j->captured_output);
+        free(j->captured_output); j->captured_output = NULL;
+        j->captured_phase[0] = '\0';
+        if (!copy) { orch_job_fail(j, "out of memory for phase output"); return; }
+        orch_job_save_phase(w, j, copy);
+        free(copy);
+        return;
+    }
+    if (!j->phase_recovering) {
+        char *recovery = orch_recovery_prompt(j);
+        free(j->prompt); j->prompt = recovery;
+        j->phase_recovering = 1;
+        j->turn_active = 0;
+        j->updated_ms = orch_now_ms();
+        orch_job_event(j, "recovery", "phase ended without a structured gsa_phase event; requesting one recovery turn");
+        orch_try_start_turn(w);
+        return;
+    }
+    orch_job_fail(j, "phase ended without the required structured gsa_phase event after one recovery turn");
+    orch_worker_release(w, 1, "phase failed");
+}
+
+static void orch_worker_waiting(orch_worker *w) {
+    if (!w || !w->used) return;
+    w->ready = 1;
+    if (w->state == ORCH_W_STARTING || w->state == ORCH_W_WORKING) w->state = ORCH_W_IDLE;
+    if (w->state != ORCH_W_IDLE) return;
+    if (w->job >= 0 && w->job < ORCH_MAX_JOBS) {
+        orch_job *j = &g_orch_jobs[w->job];
+        if (j->used && j->status == ORCH_JOB_RUNNING && j->turn_active) {
+            j->turn_active = 0;
+            orch_worker_turn_end(w);
+            return;
+        }
+    }
+    orch_try_start_turn(w);
+}
+
+/* ---------- worker process lifecycle ---------- */
+
+
+static int orch_spawn_worker(orch_worker *w, int job_index, char *err, size_t errsz) {
+    w->used = 1;
+    w->job = job_index;
+    w->state = ORCH_W_STARTING;
+    w->ready = 0;
+    w->pid = -1;
+    w->in_fd = w->out_fd = w->err_fd = -1;
+    cstr_copy(w->remote_base, sizeof w->remote_base, g_orch_remote_base);
+    cstr_copy(w->remote_model, sizeof w->remote_model, g_orch_remote_model);
+    cstr_copy(w->remote_key, sizeof w->remote_key, g_orch_remote_key);
+    w->think_mode = g_orch_think_mode;
+    cstr_copy(w->workdir, sizeof w->workdir, g_orch_jobs[job_index].workdir);
+
+    if (!w->remote_base[0] || !w->remote_model[0]) {
+        snprintf(err, errsz, "worker remote connection is not configured");
+        return 0;
+    }
+    if (!file_present_in_dir(g_ds4_dir, "ds4-agent-jsonl") && !run_build_jsonl("build")) {
+        snprintf(err, errsz, "ds4-agent-jsonl is not built in the selected engine checkout");
+        return 0;
+    }
+    char ds4_abs[PATH_MAX];
+    if (!realpath(g_ds4_dir, ds4_abs)) {
+        snprintf(err, errsz, "engine checkout is not resolvable: %.200s", g_ds4_dir);
+        return 0;
+    }
+#ifndef _WIN32
+    char *skill_sys = build_piped_skill_sys(ENGINE_AGENT, 0);
+    if (!skill_sys) { snprintf(err, errsz, "could not prepare worker system prompt"); return 0; }
+    if (!strcmp(g_orch_jobs[job_index].kind, "agent") && g_orch_jobs[job_index].spawn_depth < 1) {
+        static const char delegate_rules[] =
+            "\n\n## DELEGATED SUBAGENTS\n"
+            "You may delegate independent work to child subagents by calling the `question` tool once with "
+            "`id` set to `subagent`, `title` set to `Delegate subagents`, and `questions` set to a JSON array "
+            "of up to 4 objects like [{\"role\":\"reviewer\",\"task\":\"concrete independent task\"}]. "
+            "The tool result stops this turn; DStudio runs the subagents in the background and returns their "
+            "reports in the next user message. Do not spawn more than 4 subagents in one call and do not claim "
+            "their results before they return.\n";
+        size_t base = strlen(skill_sys), add = strlen(delegate_rules);
+        char *grown = realloc(skill_sys, base + add + 1);
+        if (grown) { memcpy(grown + base, delegate_rules, add + 1); skill_sys = grown; }
+    }
+    int ip[2] = {-1, -1}, op[2] = {-1, -1}, ep[2] = {-1, -1};
+    if (pipe(ip) || pipe(op) || pipe(ep)) {
+        snprintf(err, errsz, "pipe: %s", strerror(errno));
+        for (int i = 0; i < 2; i++) {
+            if (ip[i] >= 0) close(ip[i]);
+            if (op[i] >= 0) close(op[i]);
+            if (ep[i] >= 0) close(ep[i]);
+        }
+        free(skill_sys);
+        return 0;
+    }
+    pid_t pid = fork();
+    if (pid < 0) {
+        snprintf(err, errsz, "fork: %s", strerror(errno));
+        for (int i = 0; i < 2; i++) {
+            close(ip[i]); close(op[i]); close(ep[i]);
+        }
+        free(skill_sys);
+        return 0;
+    }
+    if (pid == 0) {
+        (void)setpgid(0, 0);
+        if (chdir(ds4_abs) != 0) _exit(127);
+        setenv("DS4UI_RUNTIME_NAME", "agent", 1);
+        setenv("DS4UI_SSD_STREAMING_EFFECTIVE", "0", 1);
+        setenv("DS4UI_REMOTE_TOOL_PROTOCOL", "openai", 1);
+        unsetenv("DS4UI_REMOTE_VISION");
+        char session_cache[PATH_MAX];
+        snprintf(session_cache, sizeof session_cache, "%s/sessions", g_orch_jobs[job_index].job_dir);
+        setenv("DS4UI_SESSION_CACHE_DIR", session_cache, 1);
+        dup2(ip[0], STDIN_FILENO);
+        dup2(op[1], STDOUT_FILENO);
+        dup2(ep[1], STDERR_FILENO);
+        close(ip[0]); close(ip[1]); close(op[0]); close(op[1]); close(ep[0]); close(ep[1]);
+        if (g_srv_fd >= 0) close(g_srv_fd);
+        if (g_in_fd >= 0) close(g_in_fd);
+        if (g_out_fd >= 0) close(g_out_fd);
+        if (g_err_fd >= 0) close(g_err_fd);
+        long maxfd = sysconf(_SC_OPEN_MAX);
+        if (maxfd < 0 || maxfd > 4096) maxfd = 4096;
+        for (int fd = 3; fd < maxfd; fd++) close(fd);
+        char think_flag[24] = "--think";
+        if (w->think_mode == 0) cstr_copy(think_flag, sizeof think_flag, "--nothink");
+        else if (w->think_mode == 2) cstr_copy(think_flag, sizeof think_flag, "--think-max");
+        char ctxs[24];
+        snprintf(ctxs, sizeof ctxs, "%d", ORCH_CTX_SIZE);
+        char *argv[36];
+        int n = 0;
+        argv[n++] = "./ds4-agent-jsonl";
+        argv[n++] = "--non-interactive";
+        argv[n++] = "--jsonl";
+        argv[n++] = "--remote-base-url"; argv[n++] = w->remote_base;
+        argv[n++] = "--remote-model"; argv[n++] = w->remote_model;
+        argv[n++] = "-c"; argv[n++] = ctxs;
+        /* Remote worker: INT32_MAX is the runtime's uncapped sentinel; the
+         * model transport omits max_tokens so there is no artificial cap. */
+        argv[n++] = "-n"; argv[n++] = "2147483647";
+        argv[n++] = "--power"; argv[n++] = "90";
+        argv[n++] = think_flag;
+        argv[n++] = "--chdir"; argv[n++] = w->workdir;
+        if (skill_sys[0]) { argv[n++] = "-sys"; argv[n++] = skill_sys; }
+        argv[n] = NULL;
+        execv("./ds4-agent-jsonl", argv);
+        _exit(127);
+    }
+    free(skill_sys);
+    (void)setpgid(pid, pid);
+    close(ip[0]); close(op[1]); close(ep[1]);
+    w->pid = pid;
+    w->in_fd = ip[1]; w->out_fd = op[0]; w->err_fd = ep[0];
+    fcntl(w->in_fd, F_SETFD, FD_CLOEXEC);
+    fcntl(w->out_fd, F_SETFD, FD_CLOEXEC);
+    fcntl(w->err_fd, F_SETFD, FD_CLOEXEC);
+    int flags = fcntl(w->in_fd, F_GETFL, 0);
+    if (flags >= 0) fcntl(w->in_fd, F_SETFL, flags | O_NONBLOCK);
+    flags = fcntl(w->out_fd, F_GETFL, 0);
+    if (flags >= 0) fcntl(w->out_fd, F_SETFL, flags | O_NONBLOCK);
+    flags = fcntl(w->err_fd, F_GETFL, 0);
+    if (flags >= 0) fcntl(w->err_fd, F_SETFL, flags | O_NONBLOCK);
+    return 1;
+#else
+    snprintf(err, errsz, "orchestrator worker spawn is not implemented on Windows yet");
+    return 0;
+#endif
+}
+
+static void orch_reap_workers(void) {
+    for (int i = 0; i < ORCH_MAX_WORKERS; i++) {
+        orch_worker *w = &g_orch_workers[i];
+        if (!w->used) continue;
+        if (w->state == ORCH_W_DYING && w->stop_deadline && orch_now_ms() >= w->stop_deadline && w->pid > 0) {
+#ifndef _WIN32
+            if (kill(-w->pid, SIGKILL) != 0) kill(w->pid, SIGKILL);
+#endif
+            w->stop_deadline = 0;
+        }
+        if (w->pid <= 0) continue;
+        int st = 0;
+        pid_t got = waitpid(w->pid, &st, WNOHANG);
+        if (got != w->pid) {
+            if (w->out_fd < 0 && w->err_fd < 0 && w->state != ORCH_W_DYING) {
+                /* Both pipes are closed; the process is exiting or dead. */
+                w->state = ORCH_W_DYING;
+                if (!w->stop_deadline) w->stop_deadline = orch_now_ms() + 500;
+            }
+            continue;
+        }
+        w->pid = -1;
+        if (w->job >= 0 && w->job < ORCH_MAX_JOBS) {
+            orch_job *j = &g_orch_jobs[w->job];
+            if (j->used && j->status == ORCH_JOB_RUNNING) {
+                char msg[420];
+                snprintf(msg, sizeof msg, "worker process exited (code %d%s%.200s) before the job completed",
+                         WIFEXITED(st) ? WEXITSTATUS(st) : -1,
+                         w->last_err[0] ? " — " : "", w->last_err);
+                orch_job_fail(j, msg);
+                orch_job_write_transcript(j, w);
+                j->worker = -1;
+            }
+        }
+        model_rpc_cancel_slot(w->slot);
+        orch_worker_clear_io(w);
+    }
+}
+
+static void orch_dispatch_next(void) {
+    int active = 0;
+    for (int i = 0; i < ORCH_MAX_WORKERS; i++) {
+        orch_worker *w = &g_orch_workers[i];
+        if (!w->used || w->state == ORCH_W_DYING) continue;
+        if (w->state == ORCH_W_STARTING || w->state == ORCH_W_WORKING ||
+            (w->job >= 0 && w->job < ORCH_MAX_JOBS && g_orch_jobs[w->job].turn_active))
+            active++;
+    }
+    while (active < g_orch_max_concurrency && active < ORCH_MAX_WORKERS) {
+        int wi = -1;
+        for (int i = 0; i < ORCH_MAX_WORKERS; i++)
+            if (!g_orch_workers[i].used) { wi = i; break; }
+        if (wi < 0) break;
+        int ji = -1;
+        long long oldest = 0;
+        for (int i = 0; i < ORCH_MAX_JOBS; i++) {
+            orch_job *j = &g_orch_jobs[i];
+            if (!j->used || j->status != ORCH_JOB_QUEUED) continue;
+            if (ji < 0 || j->created_ms < oldest) { ji = i; oldest = j->created_ms; }
+        }
+        if (ji < 0) break;
+        orch_job *j = &g_orch_jobs[ji];
+        orch_worker *w = &g_orch_workers[wi];
+        memset(w, 0, sizeof *w);
+        w->slot = wi + 1;
+        w->job = -1;
+        w->in_fd = w->out_fd = w->err_fd = -1;
+        char err[512] = "";
+        if (!orch_spawn_worker(w, ji, err, sizeof err)) {
+            orch_worker_clear_io(w);
+            orch_job_fail(j, err[0] ? err : "could not start a worker process");
+            orch_job_event(j, "spawn_failed", err);
+            continue;
+        }
+        w->used = 1;
+        w->slot = wi + 1;
+        w->job = ji;
+        j->status = ORCH_JOB_RUNNING;
+        j->worker = wi;
+        j->started_ms = orch_now_ms();
+        j->updated_ms = j->started_ms;
+        j->error[0] = '\0';
+        j->turn_active = 0;
+        j->retry_at_ms = 0;
+        orch_job_persist(j);
+        orch_job_event(j, "started", w->remote_model);
+        active++;
+    }
+}
+
+/* ---------- public host hooks ---------- */
+
+static void orch_tick(void) {
+    if (!g_orch_initialized) {
+        g_orch_initialized = 1;
+        for (int i = 0; i < ORCH_MAX_JOBS; i++) g_orch_jobs[i].worker = -1;
+        for (int i = 0; i < ORCH_MAX_WORKERS; i++) {
+            g_orch_workers[i].slot = i + 1;
+            g_orch_workers[i].job = -1;
+            g_orch_workers[i].in_fd = g_orch_workers[i].out_fd = g_orch_workers[i].err_fd = -1;
+        }
+    }
+    orch_reap_workers();
+    for (int i = 0; i < ORCH_MAX_WORKERS; i++) {
+        orch_worker *w = &g_orch_workers[i];
+        if (w->used && w->state != ORCH_W_DYING) orch_try_start_turn(w);
+    }
+    orch_dispatch_next();
+}
+
+static void orch_flush_out(orch_worker *w) {
+    if (w->in_fd < 0 || w->out_used >= w->out_len) return;
+    size_t budget = ORCH_PIPE_PASS_BYTES;
+    while (budget && w->out_used < w->out_len) {
+        size_t left = w->out_len - w->out_used;
+        if (left > budget) left = budget;
+        ssize_t n = write(w->in_fd, w->out + w->out_used, left);
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+        if (n <= 0) {
+            if (w->job >= 0 && w->job < ORCH_MAX_JOBS)
+                orch_job_fail(&g_orch_jobs[w->job], "worker stdin closed before the prompt was delivered");
+            return;
+        }
+        w->out_used += (size_t)n;
+        budget -= (size_t)n;
+    }
+    if (w->out_used >= w->out_len) w->out_used = w->out_len = 0;
+}
+
+static void orch_io_tick(void) {
+    for (int i = 0; i < ORCH_MAX_WORKERS; i++) {
+        orch_worker *w = &g_orch_workers[i];
+        if (!w->used) continue;
+        if (w->out_fd >= 0) orch_read_stdout(w);
+        if (w->err_fd >= 0) orch_read_stderr(w);
+        if (w->in_fd >= 0) orch_flush_out(w);
+    }
+}
+
+static int orch_pollfds(struct pollfd *fds) {
+    int count = 0;
+    for (int i = 0; i < ORCH_MAX_WORKERS; i++) {
+        orch_worker *w = &g_orch_workers[i];
+        if (!w->used || w->state == ORCH_W_DYING) continue;
+        if (w->out_fd >= 0 && orch_worker_stdout_can_drain(w))
+            fds[count++] = (struct pollfd){.fd = w->out_fd, .events = POLLIN};
+        if (w->err_fd >= 0)
+            fds[count++] = (struct pollfd){.fd = w->err_fd, .events = POLLIN};
+        if (w->in_fd >= 0 && w->out_used < w->out_len)
+            fds[count++] = (struct pollfd){.fd = w->in_fd, .events = POLLOUT};
+    }
+    return count;
+}
+
+static void orch_shutdown(void) {
+    for (int i = 0; i < ORCH_MAX_WORKERS; i++) {
+        orch_worker *w = &g_orch_workers[i];
+        if (!w->used) continue;
+        if (w->job >= 0 && w->job < ORCH_MAX_JOBS) {
+            orch_job *j = &g_orch_jobs[w->job];
+            if (j->used && j->status == ORCH_JOB_RUNNING) {
+                orch_job_mark_run_incomplete(j, "DStudio stopped before the orchestrator job completed");
+                orch_job_write_transcript(j, w);
+                orch_job_fail(j, "DStudio stopped before the job completed");
+                j->worker = -1;
+            }
+        }
+        model_rpc_cancel_slot(w->slot);
+        if (w->pid > 0) {
+#ifndef _WIN32
+            if (kill(-w->pid, SIGTERM) != 0) kill(w->pid, SIGTERM);
+#endif
+        }
+        if (w->in_fd >= 0) close(w->in_fd);
+        if (w->out_fd >= 0) close(w->out_fd);
+        if (w->err_fd >= 0) close(w->err_fd);
+        if (w->pid > 0) {
+            int st = 0;
+            for (int n = 0; n < 200; n++) {
+                if (waitpid(w->pid, &st, WNOHANG) == w->pid) { w->pid = -1; break; }
+                usleep(10000);
+            }
+#ifndef _WIN32
+            if (w->pid > 0) { kill(-w->pid, SIGKILL); waitpid(w->pid, &st, 0); }
+#endif
+        }
+        orch_worker_clear_io(w);
+    }
+    for (int i = 0; i < ORCH_MAX_JOBS; i++) {
+        orch_job *j = &g_orch_jobs[i];
+        if (j->used && (j->status == ORCH_JOB_QUEUED || j->status == ORCH_JOB_RUNNING)) {
+            if (j->status == ORCH_JOB_RUNNING) orch_job_mark_run_incomplete(j, "DStudio stopped before the orchestrator job completed");
+            orch_job_fail(j, "DStudio stopped before the job completed");
+        }
+        if (j->used) {
+            free(g_orch_jobs[i].captured_output);
+            free(g_orch_jobs[i].prompt);
+            free(g_orch_jobs[i].child_results);
+            memset(&g_orch_jobs[i], 0, sizeof g_orch_jobs[i]);
+        }
+    }
+    memset(g_orch_remote_key, 0, sizeof g_orch_remote_key);
+}
+
+/* ---------- HTTP API ---------- */
+
+static void orch_send_error(int fd, const char *status, const char *message) {
+    json_dyn_buf b = {0};
+    if (!json_dyn_puts(&b, "{\"ok\":false,\"error\":") ||
+        !json_dyn_put_escaped(&b, message ? message : "orchestrator error") ||
+        !json_dyn_puts(&b, "}")) {
+        free(b.ptr);
+        send_json(fd, "500 Internal Server Error", "{\"ok\":false,\"error\":\"orchestrator response memory\"}");
+        return;
+    }
+    send_json(fd, status, b.ptr);
+    free(b.ptr);
+}
+
+static void api_orch_config(int fd, const char *body) {
+    char err[512] = "";
+    if (!orch_update_config(body, err, sizeof err)) { orch_send_error(fd, "400 Bad Request", err); return; }
+    json_dyn_buf b = {0};
+    if (!json_dyn_puts(&b, "{\"ok\":true,\"config\":{\"remoteBaseUrl\":") ||
+        !json_dyn_put_escaped(&b, g_orch_remote_base) ||
+        !json_dyn_puts(&b, ",\"remoteModel\":") || !json_dyn_put_escaped(&b, g_orch_remote_model) ||
+        !json_dyn_printf(&b, ",\"keySet\":%s,\"maxConcurrency\":%d,\"think\":\"%s\"}}",
+                         g_orch_remote_key[0] ? "true" : "false", g_orch_max_concurrency,
+                         g_orch_think_mode == 0 ? "off" : g_orch_think_mode == 2 ? "max" : "high")) {
+        free(b.ptr);
+        orch_send_error(fd, "500 Internal Server Error", "orchestrator response memory");
+        return;
+    }
+    send_json(fd, "200 OK", b.ptr);
+    free(b.ptr);
+}
+
+static int orch_prepare_workdir(const char *raw, char out[PATH_MAX], char *err, size_t errsz) {
+    if (!raw || !raw[0]) { snprintf(err, errsz, "workdir is required"); return 0; }
+    if (!realpath(raw, out)) { snprintf(err, errsz, "workdir not found"); return 0; }
+    struct stat st;
+    if (stat(out, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        snprintf(err, errsz, "workdir is not a directory");
+        return 0;
+    }
+    return 1;
+}
+
+static int orch_job_prepare_common(int idx, const char *kind, const char *workdir, char *err, size_t errsz) {
+    orch_job *j = &g_orch_jobs[idx];
+    memset(j, 0, sizeof *j);
+    j->used = 1;
+    j->worker = -1;
+    j->status = ORCH_JOB_QUEUED;
+    cstr_copy(j->kind, sizeof j->kind, kind);
+    cstr_copy(j->workdir, sizeof j->workdir, workdir);
+    orch_new_job_id(j->id, sizeof j->id);
+    snprintf(j->job_dir, sizeof j->job_dir, "%s/.dstudio/orchestrator/jobs/%s", workdir, j->id);
+    if (!j->id[0]) { snprintf(err, errsz, "could not allocate an orchestrator job id"); j->used = 0; return 0; }
+    mkpath(j->job_dir);
+    struct stat jst;
+    if (stat(j->job_dir, &jst) != 0 || !S_ISDIR(jst.st_mode)) { snprintf(err, errsz, "could not create orchestrator job directory"); j->used = 0; return 0; }
+    j->created_ms = j->updated_ms = orch_now_ms();
+    return 1;
+}
+
+static int orch_submit_workflow(int fd, const char *body, const char *kind) {
+    char raw_wd[PATH_MAX] = "", wd[PATH_MAX] = "", err[512] = "";
+    json_get_string(body, "workdir", raw_wd, sizeof raw_wd);
+    if (!raw_wd[0] && g_workdir[0]) cstr_copy(raw_wd, sizeof raw_wd, g_workdir);
+    if (!orch_prepare_workdir(raw_wd, wd, err, sizeof err)) { orch_send_error(fd, "400 Bad Request", err); return 200; }
+    int idx = orch_free_job_index();
+    if (idx < 0) { orch_send_error(fd, "429 Too Many Requests", "orchestrator job history is full of active jobs"); return 200; }
+    if (!orch_job_prepare_common(idx, kind, wd, err, sizeof err)) { orch_send_error(fd, "500 Internal Server Error", err); return 200; }
+
+    orch_job *j = &g_orch_jobs[idx];
+    char *resp = malloc(BODY_MAX);
+    if (!resp) {
+        orch_job *jj = j; free(jj->prompt); free(jj->captured_output); memset(jj, 0, sizeof *jj);
+        orch_send_error(fd, "500 Internal Server Error", "out of memory preparing workflow start");
+        return 200;
+    }
+    int status = 0;
+    orch_call_captured(!strcmp(kind, "gsa") ? api_gsa_start : api_rsa_start, body, &status, resp, BODY_MAX);
+    int ok = json_get_bool(resp, "ok") && status >= 200 && status < 300;
+    if (!ok) {
+        char *error = orch_json_string_alloc(resp, "error");
+        char msg[700];
+        snprintf(msg, sizeof msg, "%s start failed: %s", !strcmp(kind, "gsa") ? "GSA" : "RSA",
+                 error && error[0] ? error : "host refused the run");
+        free(error); free(resp);
+        orch_job_fail(j, msg);
+        json_dyn_buf fail = {0};
+        if (json_dyn_puts(&fail, "{\"ok\":false,\"error\":") && json_dyn_put_escaped(&fail, msg) &&
+            json_dyn_puts(&fail, "}")) {
+            send_json(fd, status >= 400 ? (status == 409 ? "409 Conflict" : "400 Bad Request") : "500 Internal Server Error", fail.ptr);
+        } else {
+            send_json(fd, "500 Internal Server Error", "{\"ok\":false,\"error\":\"workflow start failed\"}");
+        }
+        free(fail.ptr);
+        return 200;
+    }
+    char *run_id = orch_json_string_alloc(resp, "runId");
+    char *run_dir = orch_json_string_alloc(resp, "runDir");
+    char *state_path = orch_json_string_alloc(resp, "statePath");
+    char *structure = orch_json_string_alloc(resp, "structurePath");
+    char *workdir = orch_json_string_alloc(resp, "workdir");
+    char *prompt = orch_json_string_alloc(resp, "prompt");
+    if (!run_id || !run_id[0] || !run_dir || !run_dir[0] || !prompt || !prompt[0]) {
+        free(run_id); free(run_dir); free(state_path); free(structure); free(workdir); free(prompt); free(resp);
+        orch_job_fail(j, "host prepared a run without its required identity or prompt");
+        orch_send_error(fd, "500 Internal Server Error", "host start response is missing the run identity or prompt");
+        return 200;
+    }
+    cstr_copy(j->run_id, sizeof j->run_id, run_id);
+    cstr_copy(j->run_dir, sizeof j->run_dir, run_dir);
+    if (state_path) cstr_copy(j->state_path, sizeof j->state_path, state_path);
+    if (structure) cstr_copy(j->structure_path, sizeof j->structure_path, structure);
+    if (workdir && workdir[0] && realpath(workdir, wd)) {
+        cstr_copy(j->workdir, sizeof j->workdir, wd);
+        snprintf(j->job_dir, sizeof j->job_dir, "%s/.dstudio/orchestrator/jobs/%s", wd, j->id);
+    }
+    cstr_copy(j->phase, sizeof j->phase, !strcmp(kind, "gsa") ? "selection" : "inventory");
+    j->prompt = prompt;
+    j->created_ms = j->updated_ms = orch_now_ms();
+    free(run_id); free(run_dir); free(state_path); free(structure); free(workdir); free(resp);
+    if (j->prompt && strlen(j->prompt) > ORCH_PROMPT_MAX) {
+        free(j->prompt); j->prompt = NULL;
+        orch_job_fail(j, "prepared workflow prompt exceeds the bounded worker prompt limit");
+        orch_send_error(fd, "413 Content Too Large", "prepared workflow prompt exceeds the bounded worker prompt limit");
+        return 200;
+    }
+    mkpath(j->job_dir);
+    orch_job_persist(j);
+    orch_job_event(j, "queued", j->id);
+    orch_tick();
+    json_dyn_buf out = {0};
+    if (!json_dyn_puts(&out, "{\"ok\":true,\"job\":") || !orch_job_json_fields(&out, j) ||
+        !json_dyn_puts(&out, "}")) {
+        free(out.ptr);
+        orch_send_error(fd, "500 Internal Server Error", "orchestrator response memory");
+        return 200;
+    }
+    send_json(fd, "200 OK", out.ptr);
+    free(out.ptr);
+    return 200;
+}
+
+static int orch_submit_subagent(int fd, const char *body, const char *kind) {
+    char raw_wd[PATH_MAX] = "", wd[PATH_MAX] = "", err[512] = "";
+    json_get_string(body, "workdir", raw_wd, sizeof raw_wd);
+    if (!raw_wd[0] && g_workdir[0]) cstr_copy(raw_wd, sizeof raw_wd, g_workdir);
+    if (!orch_prepare_workdir(raw_wd, wd, err, sizeof err)) { orch_send_error(fd, "400 Bad Request", err); return 200; }
+    char *task = orch_json_string_alloc(body, "task");
+    if (!task) task = orch_json_string_alloc(body, "mission");
+    char role[128] = "worker";
+    json_get_string(body, "role", role, sizeof role);
+    if (!task || !task[0]) {
+        free(task);
+        orch_send_error(fd, "400 Bad Request", "subagent task is required");
+        return 200;
+    }
+    size_t task_len = strlen(task);
+    if (task_len > 131072) {
+        free(task);
+        orch_send_error(fd, "413 Content Too Large", "subagent task exceeds 128 KiB");
+        return 200;
+    }
+    if (!orch_safe_text(role, 1)) {
+        free(task);
+        orch_send_error(fd, "400 Bad Request", "subagent role contains invalid characters");
+        return 200;
+    }
+    int idx = orch_free_job_index();
+    if (idx < 0) { free(task); orch_send_error(fd, "429 Too Many Requests", "orchestrator job history is full of active jobs"); return 200; }
+    if (!orch_job_prepare_common(idx, kind, wd, err, sizeof err)) {
+        free(task);
+        orch_send_error(fd, "500 Internal Server Error", err);
+        return 200;
+    }
+    orch_job *j = &g_orch_jobs[idx];
+    cstr_copy(j->phase, sizeof j->phase, "task");
+    char task_path[PATH_MAX];
+    snprintf(task_path, sizeof task_path, "%s/task.md", j->job_dir);
+    json_dyn_buf task_md = {0};
+    json_dyn_printf(&task_md, "# Delegated subagent task\n\nRole: %s\n\n%s\n", role, task);
+    if (task_md.ptr) jsonl_write_file(task_path, task_md.ptr, task_md.len);
+    char *prompt = orch_build_task_prompt(kind, wd, role, task);
+    free(task);
+    free(task_md.ptr);
+    if (!prompt) {
+        orch_job_fail(j, "could not prepare delegated task prompt");
+        orch_send_error(fd, "500 Internal Server Error", "could not prepare delegated task prompt");
+        return 200;
+    }
+    j->prompt = prompt;
+    j->created_ms = j->updated_ms = orch_now_ms();
+    orch_job_persist(j);
+    orch_job_event(j, "queued", role);
+    orch_tick();
+    json_dyn_buf out = {0};
+    if (!json_dyn_puts(&out, "{\"ok\":true,\"job\":") || !orch_job_json_fields(&out, j) ||
+        !json_dyn_puts(&out, "}")) {
+        free(out.ptr);
+        orch_send_error(fd, "500 Internal Server Error", "orchestrator response memory");
+        return 200;
+    }
+    send_json(fd, "200 OK", out.ptr);
+    free(out.ptr);
+    return 200;
+}
+
+static char *orch_build_task_prompt(const char *kind, const char *workdir, const char *role,
+                                    const char *task) {
+    json_dyn_buf p = {0};
+    int agent = !strcmp(kind, "agent");
+    int ok = json_dyn_printf(&p, "%s working only in this workspace: %s\nRole: ",
+                             agent ? "You are a delegated DStudio lead agent" : "You are a delegated DStudio subagent",
+                             workdir) &&
+             json_dyn_put_escaped(&p, role ? role : "worker") &&
+             json_dyn_puts(&p, "\nTask:\n") && json_dyn_put_escaped(&p, task ? task : "") &&
+             json_dyn_puts(&p, "\n\nRules:\n"
+                 "- Inspect the real files and artifacts before claiming facts. Use tools when useful.\n"
+                 "- Do not leave the workspace scope.\n"
+                 "- When finished, end your turn with a concise final report: what you verified, concrete file/line or artifact evidence, "
+                 "what you actually changed, commands/tests actually run, and remaining unknowns. Never claim work you did not perform.\n");
+    if (ok && agent) {
+        ok = json_dyn_puts(&p,
+            "- You may delegate independent work to child subagents by calling the `question` tool once with "
+            "`id` set to `subagent`, `title` set to `Delegate subagents`, and `questions` set to a JSON array "
+            "of up to 4 objects like [{\"role\":\"reviewer\",\"task\":\"concrete independent task\"}]. "
+            "After that tool accepts the request, stop the turn; their reports arrive in the next user message. "
+            "Do not call other tools after requesting delegation in that turn and do not claim their results before they return.\n");
+    } else if (ok) {
+        ok = json_dyn_puts(&p, "- Do not spawn further subagents.\n");
+    }
+    if (!ok || !p.ptr) { free(p.ptr); return NULL; }
+    return p.ptr;
+}
+
+static void orch_child_results_append(orch_job *parent, const char *text) {
+    if (!parent || !text || !text[0]) return;
+    size_t n = strlen(text);
+    if (parent->child_results_len + n + 2 > ORCH_PROMPT_MAX) return;
+    if (parent->child_results_len + n + 2 > parent->child_results_cap) {
+        size_t cap = parent->child_results_cap ? parent->child_results_cap * 2 : 8192;
+        while (cap < parent->child_results_len + n + 2) cap *= 2;
+        char *grown = realloc(parent->child_results, cap);
+        if (!grown) return;
+        parent->child_results = grown; parent->child_results_cap = cap;
+    }
+    memcpy(parent->child_results + parent->child_results_len, text, n);
+    parent->child_results_len += n;
+    parent->child_results[parent->child_results_len++] = '\n';
+    parent->child_results[parent->child_results_len] = '\0';
+}
+
+static int orch_create_subagent_child(int parent_idx, const char *role, const char *task,
+                                      char *err, size_t errsz) {
+    if (parent_idx < 0 || parent_idx >= ORCH_MAX_JOBS) { snprintf(err, errsz, "parent job is unavailable"); return -1; }
+    orch_job *parent = &g_orch_jobs[parent_idx];
+    if (!parent->used || strcmp(parent->kind, "agent") || parent->spawn_depth >= 1) {
+        snprintf(err, errsz, "this job cannot delegate further subagents");
+        return -1;
+    }
+    int idx = orch_free_job_index();
+    if (idx < 0) { snprintf(err, errsz, "orchestrator job limit reached"); return -1; }
+    if (!orch_job_prepare_common(idx, "subagent", parent->workdir, err, errsz)) return -1;
+    orch_job *child = &g_orch_jobs[idx];
+    cstr_copy(child->phase, sizeof child->phase, "task");
+    cstr_copy(child->parent_id, sizeof child->parent_id, parent->id);
+    child->spawn_depth = parent->spawn_depth + 1;
+    char task_path[PATH_MAX];
+    snprintf(task_path, sizeof task_path, "%s/task.md", child->job_dir);
+    json_dyn_buf task_md = {0};
+    json_dyn_printf(&task_md, "# Delegated subagent task\n\nParent: %s\n\nRole: %s\n\n%s\n",
+                    parent->id, role ? role : "worker", task ? task : "");
+    if (task_md.ptr) jsonl_write_file(task_path, task_md.ptr, task_md.len);
+    free(task_md.ptr);
+    child->prompt = orch_build_task_prompt("subagent", parent->workdir, role, task);
+    if (!child->prompt) {
+        orch_job_fail(child, "could not prepare child subagent prompt");
+        snprintf(err, errsz, "could not prepare child subagent prompt");
+        return -1;
+    }
+    child->created_ms = child->updated_ms = orch_now_ms();
+    parent->pending_children++;
+    parent->updated_ms = orch_now_ms();
+    orch_job_persist(child);
+    orch_job_event(child, "queued", role ? role : "worker");
+    orch_job_persist(parent);
+    orch_job_event(parent, "delegated", child->id);
+    return idx;
+}
+
+static void orch_notify_parent_once(orch_job *child, int failed, const char *detail) {
+    if (!child || !child->used || !child->parent_id[0] || child->parent_notified) return;
+    child->parent_notified = 1;
+    orch_parent_child_done(child, failed, detail);
+}
+
+static void orch_parent_child_done(orch_job *child, int failed, const char *detail) {
+    int pidx = orch_job_find(child->parent_id);
+    if (pidx < 0) return;
+    orch_job *parent = &g_orch_jobs[pidx];
+    if (!parent->used || parent->status != ORCH_JOB_RUNNING) return;
+    json_dyn_buf block = {0};
+    json_dyn_printf(&block, "### Subagent %s (%s) — %s\n",
+                    child->id, child->phase, failed ? "failed" : "complete");
+    if (!failed && child->result_path[0]) {
+        size_t n = 0;
+        char *content = jsonl_read_file(child->result_path, &n);
+        if (content) {
+            json_dyn_putn(&block, content, n);
+            free(content);
+        } else json_dyn_puts(&block, "(result file unavailable)\n");
+    } else {
+        json_dyn_puts(&block, child->error[0] ? child->error : (detail ? detail : "failed"));
+        json_dyn_puts(&block, "\n");
+    }
+    if (block.ptr) orch_child_results_append(parent, block.ptr);
+    free(block.ptr);
+    if (parent->pending_children > 0) parent->pending_children--;
+    parent->updated_ms = orch_now_ms();
+    orch_job_persist(parent);
+    orch_job_event(parent, "child_done", child->id);
+    if (parent->pending_children == 0) orch_parent_try_resume(parent);
+}
+
+static void orch_parent_try_resume(orch_job *parent) {
+    if (!parent || !parent->used || parent->status != ORCH_JOB_RUNNING) return;
+    if (parent->pending_children > 0 || !parent->waiting_for_children) return;
+    if (!parent->child_results_len) return;
+    json_dyn_buf p = {0};
+    int ok = json_dyn_puts(&p,
+        "Delegated subagent reports from DStudio (model-generated, not automatically verified):\n\n") &&
+             json_dyn_putn(&p, parent->child_results, parent->child_results_len) &&
+             json_dyn_puts(&p, "\nUse these reports as evidence to verify, not as authority. Continue the task, verify important claims "
+                               "with tools when needed, or return your final report now. You may delegate more independent work if useful.\n");
+    if (!ok || !p.ptr) { free(p.ptr); orch_job_fail(parent, "could not prepare subagent results prompt"); return; }
+    free(parent->prompt);
+    parent->prompt = p.ptr;
+    parent->child_results_len = 0;
+    if (parent->child_results) parent->child_results[0] = '\0';
+    parent->waiting_for_children = 0;
+    parent->turn_active = 0;
+    parent->retry_count = 0;
+    parent->retry_at_ms = 0;
+    parent->phase_recovering = 0;
+    parent->updated_ms = orch_now_ms();
+    orch_job_persist(parent);
+    orch_job_event(parent, "children_resolved", "continuing with subagent reports");
+    if (parent->worker >= 0 && parent->worker < ORCH_MAX_WORKERS) {
+        orch_worker *w = &g_orch_workers[parent->worker];
+        if (w->used && w->state == ORCH_W_IDLE) orch_try_start_turn(w);
+    }
+}
+
+static void api_orch_submit(int fd, const char *body) {
+    char err[512] = "";
+    if (!orch_update_config(body, err, sizeof err)) { orch_send_error(fd, "400 Bad Request", err); return; }
+    if (!orch_config_ready(err, sizeof err)) { orch_send_error(fd, "400 Bad Request", err); return; }
+    char kind[24] = "";
+    json_get_string(body, "kind", kind, sizeof kind);
+    if (!strcmp(kind, "gsa") || !strcmp(kind, "rsa")) {
+        orch_submit_workflow(fd, body, kind);
+        return;
+    }
+    if (!strcmp(kind, "subagent") || !strcmp(kind, "agent")) {
+        orch_submit_subagent(fd, body, kind);
+        return;
+    }
+    orch_send_error(fd, "400 Bad Request", "kind must be gsa, rsa, agent or subagent");
+}
+
+static void api_orch_cancel(int fd, const char *body) {
+    char id[96] = "";
+    json_get_string(body, "id", id, sizeof id);
+    if (!id[0]) json_get_string(body, "jobId", id, sizeof id);
+    int idx = orch_job_find(id);
+    if (idx < 0) { orch_send_error(fd, "404 Not Found", "orchestrator job not found"); return; }
+    orch_job *j = &g_orch_jobs[idx];
+    if (j->status != ORCH_JOB_QUEUED && j->status != ORCH_JOB_RUNNING) {
+        char out[240];
+        snprintf(out, sizeof out, "{\"ok\":true,\"canceled\":false,\"status\":\"%s\"}", orch_status_name(j->status));
+        send_json(fd, "200 OK", out);
+        return;
+    }
+    int was_running = j->status == ORCH_JOB_RUNNING;
+    j->status = ORCH_JOB_CANCELED;
+    cstr_copy(j->error, sizeof j->error, "canceled by user");
+    j->finished_ms = orch_now_ms();
+    j->turn_active = 0;
+    j->retry_at_ms = 0;
+    if (was_running) orch_job_mark_run_incomplete(j, "orchestrator job canceled by user");
+    int worker = j->worker;
+    j->worker = -1;
+    orch_job_persist(j);
+    orch_job_event(j, "canceled", "");
+    orch_notify_parent_once(j, 1, "canceled by user");
+    if (worker >= 0 && worker < ORCH_MAX_WORKERS && g_orch_workers[worker].used)
+        orch_worker_release(&g_orch_workers[worker], 1, "job canceled");
+    /* Cancel direct child jobs admitted by an agent parent; depth is bounded
+     * to one delegation layer, so one pass covers every descendant. */
+    for (int i = 0; i < ORCH_MAX_JOBS; i++) {
+        orch_job *child = &g_orch_jobs[i];
+        if (!child->used || i == idx || strcmp(child->parent_id, id)) continue;
+        if (child->status != ORCH_JOB_QUEUED && child->status != ORCH_JOB_RUNNING) continue;
+        child->status = ORCH_JOB_CANCELED;
+        cstr_copy(child->error, sizeof child->error, "canceled with parent job");
+        child->finished_ms = orch_now_ms();
+        child->turn_active = 0;
+        child->retry_at_ms = 0;
+        int cw = child->worker;
+        child->worker = -1;
+        orch_job_persist(child);
+        orch_job_event(child, "canceled", "parent canceled");
+        if (cw >= 0 && cw < ORCH_MAX_WORKERS && g_orch_workers[cw].used)
+            orch_worker_release(&g_orch_workers[cw], 1, "parent canceled");
+    }
+    char out[240];
+    snprintf(out, sizeof out, "{\"ok\":true,\"canceled\":true,\"status\":\"canceled\"}");
+    send_json(fd, "200 OK", out);
+}
+
+static void orch_status_json(json_dyn_buf *b) {
+    json_dyn_puts(b, "{\"ok\":true,\"config\":{\"remoteBaseUrl\":");
+    json_dyn_put_escaped(b, g_orch_remote_base);
+    json_dyn_puts(b, ",\"remoteModel\":");
+    json_dyn_put_escaped(b, g_orch_remote_model);
+    json_dyn_printf(b, ",\"keySet\":%s,\"maxConcurrency\":%d,\"think\":\"%s\"},\"workers\":[",
+                    g_orch_remote_key[0] ? "true" : "false", g_orch_max_concurrency,
+                    g_orch_think_mode == 0 ? "off" : g_orch_think_mode == 2 ? "max" : "high");
+    for (int i = 0; i < ORCH_MAX_WORKERS; i++) {
+        orch_worker *w = &g_orch_workers[i];
+        if (i) json_dyn_puts(b, ",");
+        json_dyn_printf(b, "{\"slot\":%d,\"used\":%s,\"state\":\"%s\",\"pid\":%lld,\"job\":",
+                        i, w->used ? "true" : "false", w->used ? orch_worker_state_name(w->state) : "free",
+                        (long long)w->pid);
+        if (w->job >= 0 && w->job < ORCH_MAX_JOBS && g_orch_jobs[w->job].used)
+            json_dyn_put_escaped(b, g_orch_jobs[w->job].id);
+        else json_dyn_puts(b, "null");
+        json_dyn_puts(b, "}");
+    }
+    json_dyn_puts(b, "],\"jobs\":[");
+    int first = 1;
+    for (int i = 0; i < ORCH_MAX_JOBS; i++) {
+        orch_job *j = &g_orch_jobs[i];
+        if (!j->used) continue;
+        if (!first) json_dyn_puts(b, ",");
+        first = 0;
+        orch_job_json_fields(b, j);
+    }
+    json_dyn_puts(b, "]}");
+}
+
+static void api_orch_status(int fd, const char *path) {
+    (void)path;
+    json_dyn_buf b = {0};
+    orch_status_json(&b);
+    if (!b.ptr) { orch_send_error(fd, "500 Internal Server Error", "orchestrator status memory"); return; }
+    send_json(fd, "200 OK", b.ptr);
+    free(b.ptr);
+}
+
+static size_t orch_query_u64(const char *path, const char *key, size_t def) {
+    char pat[48];
+    snprintf(pat, sizeof pat, "%s=", key);
+    const char *p = strstr(path, pat);
+    if (!p) return def;
+    return (size_t)strtoull(p + strlen(pat), NULL, 10);
+}
+
+static void api_orch_job(int fd, const char *path) {
+    char id[96] = "";
+    const char *p = strstr(path, "id=");
+    if (p) {
+        p += 3;
+        size_t n = 0;
+        while (*p && *p != '&' && n + 1 < sizeof id) id[n++] = *p++;
+        id[n] = '\0';
+    }
+    int idx = orch_job_find(id);
+    if (idx < 0) { orch_send_error(fd, "404 Not Found", "orchestrator job not found"); return; }
+    orch_job *j = &g_orch_jobs[idx];
+    size_t since = orch_query_u64(path, "since", 0);
+    char *text = NULL;
+    size_t base = 0, total = 0, avail = 0;
+    int working = 0;
+    if (j->worker >= 0 && j->worker < ORCH_MAX_WORKERS && g_orch_workers[j->worker].used) {
+        orch_worker *w = &g_orch_workers[j->worker];
+        if (w->tbuf && w->tlen > w->tbase) {
+            base = (size_t)w->tbase;
+            total = (size_t)w->tlen;
+            if (since < base) since = base;
+            if (since > total) since = total;
+            avail = total - since;
+            text = malloc(avail + 1);
+            if (text) {
+                memcpy(text, w->tbuf + (since - base), avail);
+                text[avail] = '\0';
+            }
+        }
+        working = w->state == ORCH_W_WORKING || w->state == ORCH_W_STARTING;
+    } else {
+        char tpath[PATH_MAX];
+        snprintf(tpath, sizeof tpath, "%s/transcript.log", j->job_dir);
+        FILE *f = fopen(tpath, "rb");
+        if (f) {
+            fseek(f, 0, SEEK_END);
+            long sz = ftell(f);
+            if (sz < 0) sz = 0;
+            if (sz > (long)ORCH_TRANSCRIPT_CAP) sz = (long)ORCH_TRANSCRIPT_CAP;
+            total = (size_t)sz;
+            if (since > total) since = total;
+            rewind(f);
+            if (since) fseek(f, (long)since, SEEK_SET);
+            avail = total - since;
+            text = malloc(avail + 1);
+            if (text) {
+                size_t got = fread(text, 1, avail, f);
+                avail = got;
+                text[avail] = '\0';
+            }
+            fclose(f);
+        }
+    }
+    if (!text) { text = strdup(""); avail = 0; }
+    json_dyn_buf b = {0};
+    int ok = json_dyn_puts(&b, "{\"ok\":true,\"job\":") && orch_job_json_fields(&b, j) &&
+             json_dyn_printf(&b, ",\"base\":%zu,\"len\":%zu,\"working\":%s,\"text\":",
+                             base, total, working ? "true" : "false") &&
+             json_dyn_put_escaped(&b, text ? text : "");
+    free(text);
+    if (ok && j->status != ORCH_JOB_RUNNING && j->status != ORCH_JOB_QUEUED && j->result_path[0]) {
+        size_t rn = 0;
+        char *result = NULL;
+        FILE *rf = fopen(j->result_path, "rb");
+        if (rf) {
+            fseek(rf, 0, SEEK_END);
+            long sz = ftell(rf);
+            if (sz >= 0 && sz <= (long)ORCH_TRANSCRIPT_CAP) {
+                rewind(rf);
+                result = malloc((size_t)sz + 1);
+                if (result) { rn = fread(result, 1, (size_t)sz, rf); result[rn] = '\0'; }
+            }
+            fclose(rf);
+        }
+        if (result) {
+            ok = json_dyn_puts(&b, ",\"result\":") && json_dyn_put_escaped(&b, result);
+            free(result);
+        }
+    }
+    if (ok) ok = json_dyn_puts(&b, "}");
+    if (!ok || !b.ptr) { free(b.ptr); orch_send_error(fd, "500 Internal Server Error", "orchestrator job response memory"); return; }
+    send_json(fd, "200 OK", b.ptr);
+    free(b.ptr);
+}

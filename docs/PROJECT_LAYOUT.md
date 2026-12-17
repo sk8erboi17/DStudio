@@ -14,7 +14,8 @@
   is the short navigation page, and README is the product entry point.
 - `assets/`: shipped icons, images and bundle metadata.
 - `extension/design-systems/`: original DStudio visual systems, included offline.
-- `src/harness/`: agent loops. Native Cowork, Design, GSA and RSA sources; the
+- `src/harness/`: agent loops. Native Cowork, Design, GSA, RSA and the host
+  orchestrator (`orchestrator/`) sources; the
   pinned third-party pi, OpenCode and pi-ds4 snapshots with their manifest; the
   DStudio bridge that runs pi/OpenCode as the Agent runtime. See
   [HARNESSES.md](HARNESSES.md). Installed builds go to the ignored `harness/`.

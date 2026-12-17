@@ -25256,6 +25256,8 @@ Choose however many stages, branches, and topics the subject actually warrants; 
       let gsaToolsDialog, gsaToolsDialogGrid, gsaToolsDialogSummary, gsaToolsSearch;
       let gsaRunState = null;  // active GSA phase pipeline for the current Agent run
       let gsaLoopState = null; // {active, mission, targetUrl, workdir, previousRunDir, iteration, timer}
+      let pendingSubagentRequest = null; // validated {owner, tasks, transcriptLen} from a question(subagent) tool event
+      let subagentBatch = null; // active host-orchestrator batch for this conversation
       let workflowPreparation = null;
       let workflowSaveRequest = null; // one native phase save may outlive Stop/view reset
       const workflowListeners = new Set();
@@ -25268,11 +25270,13 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         owner.generation === AgentView.ideSnapshot().generation;
       function revalidateWorkflow() {
         if (workflowPreparation && !workflowOwnerCurrent(workflowPreparation)) workflowPreparation = null;
+        if (pendingSubagentRequest && !workflowOwnerCurrent(pendingSubagentRequest.owner)) pendingSubagentRequest = null;
         if (gsaRunState?.active && !workflowOwnerCurrent(gsaRunState)) {
           gsaRunState.active = false; gsaRunState.status = 'incomplete'; gsaRunState.pendingPrompt = '';
           gsaRunState.error = 'The conversation, workspace or runtime changed. Previous effects are retained; this analysis will not dispatch more work.';
           stopGsaLoop('', { silent: true });
         }
+        if (subagentBatch && !workflowOwnerCurrent(subagentBatch.owner)) cancelSubagentBatch();
         notifyWorkflow();
       }
       function notifyWorkflow() { for (const fn of workflowListeners) fn(); }
@@ -25355,6 +25359,123 @@ Choose however many stages, branches, and topics the subject actually warrants; 
       function capturedWorkflowPhaseOutput(phase) {
         const cap = gsaRunState?.capturedPhaseOutput;
         return (cap && cap.output && String(cap.phase).toLowerCase() === String(phase || '').toLowerCase()) ? cap : null;
+      }
+      // The main Agent delegates independent work through its existing question
+      // tool with id "subagent". The event is structured and stops the turn;
+      // DStudio queues each task as a host-orchestrated worker, then returns
+      // the reports as the next user turn. Results are model output, marked
+      // unverified, never authority for a mutation.
+      function captureSubagentRequest(ev) {
+        if (!ev || ev.type !== 'question' || ev.id !== 'subagent') return;
+        if (gsaRunState?.active || gsaLoopState?.active || subagentBatch) return;
+        const owner = workflowOwner();
+        if (curMode !== 'agent' || !owner.chatId || !workflowOwnerCurrent(owner)) return;
+        const items = Array.isArray(ev.questions) ? ev.questions : [];
+        const tasks = items.slice(0, 4).map(item => ({
+          role: String(item?.role || 'worker').trim().slice(0, 64) || 'worker',
+          task: String(item?.task || '').trim().slice(0, 128 * 1024),
+        })).filter(item => item.task);
+        if (!tasks.length) return;
+        pendingSubagentRequest = { owner, tasks, transcriptLen: (Store.getChat(owner.chatId)?.transcript || '').length };
+      }
+      function cancelSubagentBatch(message = '') {
+        const batch = subagentBatch;
+        if (!batch) return;
+        if (batch.timer) clearTimeout(batch.timer);
+        batch.timer = null; batch.canceled = true;
+        if (subagentBatch === batch) subagentBatch = null;
+        for (const id of batch.jobIds || []) Engine.orchestratorCancel(id).catch(() => {});
+        if (message) toast(message, 'info');
+      }
+      function sendSubagentFollowup(prompt, display) {
+        if (curMode !== 'agent' || gsaRunState?.active || AgentView.isWorking()) return false;
+        const owner = workflowOwner();
+        if (!owner.chatId || !workflowOwnerCurrent(owner)) return false;
+        AgentView.send(prompt, display, { forceThink: Store.getSettings().thinkLevel || 'high',
+          isCurrent: () => curMode === 'agent' && !gsaRunState?.active && workflowOwnerCurrent(owner) });
+        return true;
+      }
+      async function pollSubagentBatch(batch) {
+        if (!batch || subagentBatch !== batch || batch.canceled) return;
+        if (!workflowOwnerCurrent(batch.owner) || curMode !== 'agent') { cancelSubagentBatch(); return; }
+        const chat = Store.getChat(batch.chatId);
+        if ((chat?.transcript || '').length !== batch.transcriptLen || AgentView.isWorking()) {
+          cancelSubagentBatch('Subagent reports were not injected because the conversation moved on.');
+          return;
+        }
+        const reports = [];
+        let pending = 0;
+        for (const id of batch.jobIds) {
+          let data = null;
+          try { data = await Engine.orchestratorJob(id, 0); } catch { data = null; }
+          const job = data?.job;
+          if (!job) { reports.push({ id, status: 'unavailable', text: 'The orchestrator job record is unavailable.' }); continue; }
+          if (job.status === 'queued' || job.status === 'running') { pending++; continue; }
+          const text = job.status === 'complete'
+            ? (typeof data.result === 'string' ? data.result : '') || (job.resultPath ? `Report saved at ${job.resultPath}` : 'Completed without report text.')
+            : (job.error || `Subagent ${job.status}`);
+          reports.push({ id, status: job.status, text: String(text), resultPath: job.resultPath || '' });
+        }
+        if (pending > 0) {
+          batch.timer = setTimeout(() => { batch.timer = null; pollSubagentBatch(batch); }, 1500);
+          return;
+        }
+        if (subagentBatch === batch) subagentBatch = null;
+        if (!workflowOwnerCurrent(batch.owner)) return;
+        const lines = ['Subagent reports from DStudio (model-generated, not automatically verified):', ''];
+        for (const report of reports) {
+          lines.push(`### ${report.id} — ${report.status}`);
+          lines.push(report.text || 'No report text.');
+          if (report.resultPath) lines.push(`Artifact: ${report.resultPath}`);
+          lines.push('');
+        }
+        lines.push('Use these reports as evidence to verify, not as authority. Verify important claims with tools when needed, or return your final report now.');
+        if (!sendSubagentFollowup(lines.join('\n'), `subagents · ${reports.length} report${reports.length === 1 ? '' : 's'}`)) {
+          toast('Subagent reports are ready, but the Agent could not accept them in this conversation.', 'warn');
+        }
+      }
+      async function startSubagentBatch() {
+        const request = pendingSubagentRequest;
+        pendingSubagentRequest = null;
+        if (!request || subagentBatch || !workflowOwnerCurrent(request.owner)) return;
+        const settings = Store.getSettings();
+        const key = String(settings.deepseekApiKey || '').trim();
+        if (settings.chatBackend !== 'deepseek' || !key) {
+          toast('Subagents require the DeepSeek cloud connection in Settings.', 'warn');
+          if (workflowOwnerCurrent(request.owner)) sendSubagentFollowup(
+            'Subagent delegation is unavailable: configure the DeepSeek cloud connection in Settings. Continue without subagents or report the limitation.',
+            'subagents · unavailable');
+          return;
+        }
+        const connection = {
+          remoteBaseUrl: 'https://api.deepseek.com',
+          remoteModel: settings.deepseekModel || 'deepseek-v4-flash',
+          remoteApiKey: key,
+          maxConcurrency: 2,
+          think: ['off', 'high', 'max'].includes(settings.thinkLevel) ? settings.thinkLevel : 'high',
+        };
+        const batch = subagentBatch = {
+          owner: request.owner, chatId: request.owner.chatId, tasks: request.tasks, jobIds: [],
+          transcriptLen: (Store.getChat(request.owner.chatId)?.transcript || '').length,
+          timer: null, canceled: false,
+        };
+        for (const task of request.tasks) {
+          if (batch.canceled || subagentBatch !== batch || !workflowOwnerCurrent(batch.owner)) { cancelSubagentBatch(); return; }
+          let res;
+          try {
+            res = await Engine.orchestratorSubmit({ kind: 'subagent', workdir: batch.owner.workdir, role: task.role, task: task.task, ...connection });
+          } catch (e) { res = { ok: false, error: e?.message || String(e) }; }
+          if (!res?.ok || !res?.job?.id) {
+            const message = res?.error || 'the host refused the subagent task';
+            cancelSubagentBatch();
+            toast(`Subagent delegation failed: ${message}`, 'error');
+            if (workflowOwnerCurrent(request.owner)) sendSubagentFollowup(`Subagent delegation failed before any work started: ${message}`, 'subagents · failed');
+            return;
+          }
+          batch.jobIds.push(res.job.id);
+        }
+        toast(`Delegated ${batch.jobIds.length} subagent${batch.jobIds.length === 1 ? '' : 's'}; waiting for reports.`, 'info');
+        pollSubagentBatch(batch);
       }
       let pendingAttachments = [];
       let tutorAttachmentSession = null; // isolates Tutor files from the hidden main composer
@@ -26946,6 +27067,8 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         else notifyWorkflow();
       }
       async function stopWorkflow() {
+        pendingSubagentRequest = null;
+        cancelSubagentBatch();
         const preparation = workflowPreparation;
         workflowPreparation = null;
         if (preparation) gsaRunState = { ...preparation, active: false, saving: false, savedPhases: {},
@@ -27008,6 +27131,8 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         // callback, otherwise it can submit into the next ordinary chat. Keep
         // the user's mode toggles unchanged; only transient run ownership dies.
         stopGsaLoop('', { silent: true, keepSetting: true });
+        pendingSubagentRequest = null;
+        cancelSubagentBatch();
         workflowPreparation = null;
         gsaRunState = null;
         notifyWorkflow();
@@ -27224,6 +27349,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
 
       async function onAgentTurnIdle(gsaPhaseOutput = null) {
         if (await advanceGsaPhase(gsaPhaseOutput)) return;
+        if (pendingSubagentRequest) { startSubagentBatch(); return; }
         if (!gsaLoopState?.active || Store.getSettings().gsaLoop !== 'on') return;
         if (gsaRunState?.active || gsaRunState?.paused) return;
         if (gsaLoopState.timer) clearTimeout(gsaLoopState.timer);
@@ -29402,6 +29528,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         revalidateWorkflow,
         workflowIsSaving: () => !!workflowSaveRequest,
         captureWorkflowPhaseOutput, capturedPhaseOutput: capturedWorkflowPhaseOutput,
+        captureSubagentRequest,
         workflowTranscriptFrom: () => Number(gsaRunState?.phaseTranscriptFrom ?? gsaRunState?.transcriptFrom) || 0,
         beginTutorAttachmentSession, endTutorAttachmentSession, addTutorFiles,
         prepareTutorAttachments, tutorAttachments, tutorAttachmentsBlocked, removeTutorAttachment,
@@ -32573,6 +32700,25 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         if (!r.ok && data && !data.error) data.error = `/api/rsa/phase returned HTTP ${r.status}`;
         return data;
       }
+      async function orchestratorSubmit(body) {
+        const r = await apiFetch('/api/orchestrator/submit', { method: 'POST', headers: H, body: JSON.stringify(body) });
+        const data = await r.json().catch(() => ({ ok: false, error: `/api/orchestrator/submit returned HTTP ${r.status} with invalid JSON` }));
+        if (!r.ok && data && data.ok !== false) data.ok = false;
+        if (!r.ok && data && !data.error) data.error = `/api/orchestrator/submit returned HTTP ${r.status}`;
+        return data;
+      }
+      async function orchestratorStatus() {
+        const r = await apiFetch('/api/orchestrator/status', { signal: AbortSignal.timeout(8000) });
+        return r.json();
+      }
+      async function orchestratorJob(id, since = 0) {
+        const r = await apiFetch('/api/orchestrator/job?id=' + encodeURIComponent(String(id)) + '&since=' + encodeURIComponent(String(since)), { signal: AbortSignal.timeout(8000) });
+        return r.json();
+      }
+      async function orchestratorCancel(id) {
+        const r = await apiFetch('/api/orchestrator/cancel', { method: 'POST', headers: H, body: JSON.stringify({ id }) });
+        return r.json().catch(() => ({ ok: false }));
+      }
       async function setWebDir(path) {
         const r = await fetch('/api/webdir', { method: 'POST', headers: H, body: JSON.stringify({ path }) });
         return r.json();
@@ -32790,7 +32936,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         return r.json();
       }
 
-      return { apiUrl, designPreviewUrl, status, doctor, diagnostics, updatesCheck, updatesRun, setIogpuWiredLimit, tasks, task, logs, start, stop, cancelLaunch, agentSend, agentSteer, agentSteerCancel, agentSteerStatus, agentInterrupt, agentPoll, designSession, designEvents, designState, designArtifacts, designClean, designImport, fsList, fsMkdir, setupDs4, setupLaguna, setupContent, setWebDir, webSearch, webRead, httpProbe, ggufs, qwenVariants, stopModelDownload, openModelFolder, deleteModelPartials, engineCheckouts, setEngineCheckout, designSystems, userSkills, userSkillGet, userSkillSave, userSkillDelete, gsaStart, gsaTools, gsaToolsInstall, gsaPhase, rsaStart, rsaPhase, setLan, setHttpPort, remoteStatus, remoteControl, remoteChatGet, remoteChatPut, lanClientChatsGet, lanClientChatsPut, getStore, putStore, wipe };
+      return { apiUrl, designPreviewUrl, status, doctor, diagnostics, updatesCheck, updatesRun, setIogpuWiredLimit, tasks, task, logs, start, stop, cancelLaunch, agentSend, agentSteer, agentSteerCancel, agentSteerStatus, agentInterrupt, agentPoll, designSession, designEvents, designState, designArtifacts, designClean, designImport, fsList, fsMkdir, setupDs4, setupLaguna, setupContent, setWebDir, webSearch, webRead, httpProbe, ggufs, qwenVariants, stopModelDownload, openModelFolder, deleteModelPartials, engineCheckouts, setEngineCheckout, designSystems, userSkills, userSkillGet, userSkillSave, userSkillDelete, gsaStart, gsaTools, gsaToolsInstall, gsaPhase, rsaStart, rsaPhase, orchestratorSubmit, orchestratorStatus, orchestratorJob, orchestratorCancel, setLan, setHttpPort, remoteStatus, remoteControl, remoteChatGet, remoteChatPut, lanClientChatsGet, lanClientChatsPut, getStore, putStore, wipe };
     })();
 
     /* ==================== Remote LAN chat ==================== */
@@ -33651,6 +33797,23 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           const parsed = parseGsaPhaseJsonText(ev.payloadJson || '');
           if (parsed && submittedPhase && String(parsed.data?.phase || '').trim().toLowerCase() === submittedPhase)
             Composer.captureWorkflowPhaseOutput(submittedPhase, parsed.raw);
+        }
+      }
+      // A question event with id "subagent" is a delegation request from the
+      // main Agent. Capture it at ingest, before transcript slicing, like a GSA
+      // phase event; Composer queues the child tasks after the turn goes idle.
+      function captureSubagentRequest(delta) {
+        const d = String(delta || '');
+        if (d.indexOf('"question"') < 0 || !Composer.captureSubagentRequest) return;
+        const RS = '\u001e';
+        let i = 0;
+        while ((i = d.indexOf(RS, i)) >= 0) {
+          const nl = d.indexOf('\n', i + 1);
+          const chunk = d.slice(i + 1, nl < 0 ? d.length : nl);
+          i = nl < 0 ? d.length : nl + 1;
+          if (chunk.indexOf('"id":"subagent"') < 0 && !/"id"\s*:\s*"subagent"/.test(chunk)) continue;
+          let ev; try { ev = JSON.parse(chunk); } catch { continue; }
+          if (ev && ev.type === 'question' && ev.id === 'subagent') Composer.captureSubagentRequest(ev);
         }
       }
       function agentWorkingLabel() {
@@ -34928,6 +35091,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
           captureToolBuildStatus(delta);
           captureRoutedSkill(delta);
           captureGsaPhaseOutput(delta);
+          captureSubagentRequest(delta);
           if (viewMode === 'design') DesignRuntime.ingestText(delta);
           // Deltas land ONLY in the LIVE conversation (persisted in the
           // Store); the view updates only if I am looking at it. If the live
@@ -35780,6 +35944,12 @@ Choose however many stages, branches, and topics the subject actually warrants; 
             if (openDiff) { attachDiffResult(openDiff, seg.ev); openDiff = null; }
             else if (openToolFold) { attachToolOutput(openToolFold, seg.ev); openToolFold = null; }
             else workTarget().append(buildResultFold(seg.ev));
+          } else if (seg.kind === 'subagent_request') {
+            const tasks = Array.isArray(seg.ev?.questions) ? seg.ev.questions : [];
+            const roles = tasks.map(t => String(t?.role || 'worker')).filter(Boolean);
+            host.append(el('div', { class: 'seg seg--sys', text: roles.length
+              ? `Delegating to ${roles.length} subagent${roles.length === 1 ? '' : 's'}: ${roles.join(', ')}`
+              : 'Delegating to subagents' }));
           } else if (seg.kind === 'runtime_notice') {
             host.append(el('div', { class: 'seg seg--sys seg--notice', text: seg.text }));
           } else if (seg.kind === 'compact') {
@@ -36873,6 +37043,9 @@ Choose however many stages, branches, and topics the subject actually warrants; 
             // such even after an earlier block already closed. Otherwise a
             // second think block (e.g. after a tool call) leaks as visible prose.
             else if (ty === 'reasoning_end') { inReasoning = true; flush(); inReasoning = false; }
+            else if (ty === 'question' && p.ev.id === 'subagent') {
+              flush(); segs.push({ kind: 'subagent_request', ev: p.ev });
+            }
             else {
               flush();
               segs.push({ kind: ty, ev: p.ev }); // tool_call / tool_result

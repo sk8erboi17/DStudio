@@ -1444,7 +1444,7 @@ static void kvs_status_json(json_dyn_buf *out) {
     json_dyn_put_escaped(out, reason);
     json_dyn_printf(out, ",\"activity\":\"%s\",\"holdingModelRequest\":%s",
                     !job ? "idle" : job->kind == KVS_SAVE ? "saving" : "restoring",
-                    g_model_rpc && g_model_rpc->held ? "true" : "false");
+                    model_rpc_held() ? "true" : "false");
     json_dyn_puts(out, ",\"lastSave\":");
     if (!g_kvs.save.seq) json_dyn_puts(out, "null");
     else {

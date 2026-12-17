@@ -16,8 +16,13 @@
 #define MODEL_RPC_FRAME_MAX (16u * 1024u * 1024u)
 #define MODEL_RPC_PASS_BYTES (64u * 1024u)
 
+#define MODEL_RPC_SLOTS 5
 typedef struct {
     int id, runtime_fd, saved_flags, flags_changed;
+    int slot;
+    unsigned long long slot_epoch;
+    /* Owner liveness predicate for a non-main runtime; NULL = main g_child/g_in_fd. */
+    int (*owner_alive)(pid_t runtime, int runtime_fd);
     /* held: admitted, but its worker starts only once the slot snapshot of
      * the session it continues was restored or given up (dstudio_kv_snapshot.c). */
     int held;
@@ -48,8 +53,17 @@ typedef struct {
     size_t final_len, final_sent;
 } model_rpc_relay;
 
-static model_rpc_relay *g_model_rpc, *g_model_rpc_next;
+typedef struct {
+    model_rpc_relay *active;
+    model_rpc_relay *next;
+    unsigned long long epoch;
+} model_rpc_slot;
+static model_rpc_slot g_model_rpc_slots[MODEL_RPC_SLOTS];
 static unsigned long long g_model_rpc_epoch;
+/* Main-runtime spelling retained for first-party probes and tests that inspect
+ * the active single-runtime relay directly. Slots 1.. are orchestrator workers. */
+#define g_model_rpc (g_model_rpc_slots[0].active)
+#define g_model_rpc_next (g_model_rpc_slots[0].next)
 static void model_rpc_tick(void);
 static void request_child_stop(void);
 static int dtg_json_validate_complete(const char *, char, char *, size_t);
@@ -106,9 +120,12 @@ static ssize_t model_rpc_pipe_write(int fd, const char *bytes, size_t count) {
 }
 
 static int model_rpc_owner_matches(const model_rpc_relay *j) {
-    return j->epoch == g_model_rpc_epoch && j->runtime == g_child &&
-           j->runtime_fd == g_in_fd && g_in_fd >= 0 &&
-           (!j->resident || resident_rpc_current(j->resident, j->resident_generation));
+    if (!j || j->slot < 0 || j->slot >= MODEL_RPC_SLOTS ||
+        j->slot_epoch != g_model_rpc_slots[j->slot].epoch) return 0;
+    int alive = j->owner_alive
+        ? j->owner_alive(j->runtime, j->runtime_fd)
+        : (j->runtime == g_child && j->runtime_fd == g_in_fd && g_in_fd >= 0);
+    return alive && (!j->resident || resident_rpc_current(j->resident, j->resident_generation));
 }
 
 static void model_rpc_restore_pipe(model_rpc_relay *j) {
@@ -155,16 +172,19 @@ static void model_rpc_stop_worker(model_rpc_relay *j) {
     memset(j->metadata, 0, sizeof j->metadata);
 }
 
-static void model_rpc_cancel(void) {
-    ++g_model_rpc_epoch;
-    model_rpc_free_relay(g_model_rpc_next); g_model_rpc_next = NULL;
-    if (!g_model_rpc) return;
-    model_rpc_relay *j = g_model_rpc;
+static void model_rpc_cancel_slot(int slot) {
+    if (slot < 0 || slot >= MODEL_RPC_SLOTS) return;
+    model_rpc_slot *s = &g_model_rpc_slots[slot];
+    s->epoch++;
+    model_rpc_free_relay(s->next); s->next = NULL;
+    if (!s->active) return;
+    model_rpc_relay *j = s->active;
     j->canceled = 1;
     j->bytes_len = j->bytes_sent = j->final_len = j->final_sent = 0;
     model_rpc_restore_pipe(j);
     model_rpc_stop_worker(j);
 }
+static void model_rpc_cancel(void) { model_rpc_cancel_slot(0); }
 
 static void model_rpc_relay_fail(model_rpc_relay *j, const char *reason) {
     model_rpc_stop_worker(j);
@@ -450,10 +470,13 @@ fail:
 #endif
 }
 
-static model_rpc_relay *model_rpc_new_relay(int id, char *body) {
+static model_rpc_relay *model_rpc_new_relay_for(int slot, int id, char *body,
+                                                pid_t runtime, int runtime_fd,
+                                                int (*owner_alive)(pid_t, int)) {
     model_rpc_relay *j = calloc(1, sizeof *j);
     if (!j) { free(body); return NULL; }
-    j->id = id; j->runtime = g_child; j->runtime_fd = g_in_fd;
+    j->id = id; j->slot = slot; j->slot_epoch = g_model_rpc_slots[slot].epoch;
+    j->runtime = runtime; j->runtime_fd = runtime_fd; j->owner_alive = owner_alive;
     j->epoch = ++g_model_rpc_epoch;
     j->worker = j->input = j->output = -1;
     j->body = body;
@@ -461,16 +484,29 @@ static model_rpc_relay *model_rpc_new_relay(int id, char *body) {
     return j;
 }
 
-static int model_rpc_start(int id, char *body, int encoded) {
-    model_rpc_tick();
+static model_rpc_relay *model_rpc_new_relay(int id, char *body) {
+    return model_rpc_new_relay_for(0, id, body, g_child, g_in_fd, NULL);
+}
+
+static int model_rpc_start_for(int slot, pid_t runtime, int runtime_fd,
+                               int (*owner_alive)(pid_t, int),
+                               int id, char *body, int encoded,
+                               const char *override_url, const char *override_key) {
+    if (slot < 0 || slot >= MODEL_RPC_SLOTS || runtime <= 0 || runtime_fd < 0) { free(body); return 0; }
+    model_rpc_slot *s = &g_model_rpc_slots[slot];
+    if (s->next || (s->active && !s->active->canceled)) { free(body); return 0; }
     char local_url[96] = "";
     pid_t resident = 0;
     const char *resident_model = "";
-    unsigned long long generation = resident_rpc_owner(&resident, local_url, sizeof local_url, &resident_model);
-    if (g_in_fd < 0 || g_child <= 0 || g_model_rpc_next ||
-        (!generation && !g_remote_base_url[0]) ||
-        (g_model_rpc && !g_model_rpc->canceled)) { free(body); return 0; }
-    model_rpc_relay *j = model_rpc_new_relay(id, body);
+    unsigned long long generation = slot == 0
+        ? resident_rpc_owner(&resident, local_url, sizeof local_url, &resident_model) : 0;
+    const char *url = override_url && override_url[0] ? override_url
+                    : generation ? local_url : g_remote_base_url;
+    const char *key = override_key ? override_key : (generation ? "" : g_remote_api_key);
+    if (!url[0]) { free(body); return 0; }
+    model_rpc_relay *j = (slot == 0 && runtime == g_child && runtime_fd == g_in_fd && !owner_alive)
+        ? model_rpc_new_relay(id, body)
+        : model_rpc_new_relay_for(slot, id, body, runtime, runtime_fd, owner_alive);
     if (!j) return 0;
     j->encoded = encoded;
     j->resident = resident; j->resident_generation = generation;
@@ -479,8 +515,8 @@ static int model_rpc_start(int id, char *body, int encoded) {
     } else {
         json_dyn_buf metadata = {0};
         int ok = json_dyn_printf(&metadata, "{\"id\":%d,\"bytes\":%zu,\"encoded\":%d,\"url\":", id, j->body_len, encoded) &&
-            json_dyn_put_escaped(&metadata, generation ? local_url : g_remote_base_url) && json_dyn_puts(&metadata, ",\"key\":") &&
-            json_dyn_put_escaped(&metadata, generation ? "" : g_remote_api_key) &&
+            json_dyn_put_escaped(&metadata, url) && json_dyn_puts(&metadata, ",\"key\":") &&
+            json_dyn_put_escaped(&metadata, key) &&
             json_dyn_puts(&metadata, ",\"expectedModel\":") &&
             json_dyn_put_escaped(&metadata, generation ? resident_model : "") && json_dyn_puts(&metadata, "}\n");
         if (ok && metadata.len < sizeof j->metadata) {
@@ -489,15 +525,38 @@ static int model_rpc_start(int id, char *body, int encoded) {
         if (metadata.ptr) memset(metadata.ptr, 0, metadata.len);
         free(metadata.ptr);
     }
-    if (g_model_rpc) { g_model_rpc_next = j; return 1; }
-    g_model_rpc = j;
+    if (s->active) { s->next = j; return 1; }
+    s->active = j;
     if (!j->have_final && !model_rpc_spawn_worker(j)) model_rpc_relay_fail(j, "Could not start the model transport worker");
     return 1;
 }
 
+static int model_rpc_start(int id, char *body, int encoded) {
+    model_rpc_tick();
+    return model_rpc_start_for(0, g_child, g_in_fd, NULL, id, body, encoded, NULL, NULL);
+}
+
+/* Current upload epoch for a slot (the next queued relay if present, else active). */
+static unsigned long long model_rpc_slot_input_epoch(int slot) {
+    if (slot < 0 || slot >= MODEL_RPC_SLOTS) return 0;
+    model_rpc_slot *s = &g_model_rpc_slots[slot];
+    model_rpc_relay *j = s->next ? s->next : s->active;
+    return j ? j->epoch : s->epoch + 1;
+}
+
+static model_rpc_relay *model_rpc_find_epoch(unsigned long long epoch) {
+    for (int slot = 0; slot < MODEL_RPC_SLOTS; slot++) {
+        model_rpc_slot *s = &g_model_rpc_slots[slot];
+        model_rpc_relay *candidates[2] = { s->next, s->active };
+        for (int i = 0; i < 2; i++)
+            if (candidates[i] && candidates[i]->epoch == epoch) return candidates[i];
+    }
+    return NULL;
+}
+
 static model_rpc_relay *model_rpc_input_owner(unsigned long long epoch) {
-    model_rpc_relay *j = g_model_rpc_next ? g_model_rpc_next : g_model_rpc;
-    return j && j->epoch == epoch && model_rpc_owner_matches(j) && j->encoded &&
+    model_rpc_relay *j = model_rpc_find_epoch(epoch);
+    return j && model_rpc_owner_matches(j) && j->encoded &&
            !j->canceled && !j->stopping && !j->input_complete ? j : NULL;
 }
 
@@ -523,17 +582,23 @@ static size_t model_rpc_input_append(unsigned long long epoch, const char *bytes
     return count;
 }
 
-static void model_rpc_send_start_error(long id, const char *message) {
-    if (g_in_fd < 0) return;
+static void model_rpc_send_start_error_for(int slot, pid_t runtime, int runtime_fd,
+                                           int (*owner_alive)(pid_t, int),
+                                           long id, const char *message) {
+    if (slot < 0 || slot >= MODEL_RPC_SLOTS || runtime_fd < 0) return;
     /* Invalid concurrent requests fail the admitted request, without
      * interleaving another frame into an in-flight JSON record. */
-    model_rpc_relay *j = g_model_rpc_next ? g_model_rpc_next : g_model_rpc;
+    model_rpc_slot *s = &g_model_rpc_slots[slot];
+    model_rpc_relay *j = s->next ? s->next : s->active;
     if (!j || j->canceled) {
-        j = model_rpc_new_relay((int)id, NULL);
+        j = model_rpc_new_relay_for(slot, (int)id, NULL, runtime, runtime_fd, owner_alive);
         if (!j) return;
-        if (g_model_rpc) g_model_rpc_next = j; else g_model_rpc = j;
+        if (s->active) s->next = j; else s->active = j;
     }
     model_rpc_relay_fail(j, message);
+}
+static void model_rpc_send_start_error(long id, const char *message) {
+    model_rpc_send_start_error_for(0, g_child, g_in_fd, NULL, id, message);
 }
 
 static int model_rpc_deliver(model_rpc_relay *j, const char *bytes, size_t length, size_t *sent) {
@@ -549,17 +614,22 @@ static int model_rpc_deliver(model_rpc_relay *j, const char *bytes, size_t lengt
     return *sent == length;
 }
 
-static void model_rpc_tick(void) {
-    model_rpc_relay *j = g_model_rpc;
+static void model_rpc_tick_slot(int slot) {
+    model_rpc_slot *s = &g_model_rpc_slots[slot];
+    model_rpc_relay *j = s->active;
     if (!j) return;
-    if (!j->canceled && !model_rpc_owner_matches(j)) { model_rpc_cancel(); j = g_model_rpc; }
+    if (!j->canceled && !model_rpc_owner_matches(j)) { model_rpc_cancel_slot(slot); j = s->active; if (!j) return; }
     if (!j->canceled && j->have_final && model_rpc_now_ms() >= j->delivery_deadline) {
         const char *reason = "Runtime stopped consuming its model response";
-        if (g_active_turn_task) {
-            task_mark_failed(g_active_turn_task, reason, reason); g_active_turn_task = 0;
+        if (slot == 0) {
+            if (g_active_turn_task) {
+                task_mark_failed(g_active_turn_task, reason, reason); g_active_turn_task = 0;
+            }
+            request_child_stop();
+            cstr_copy(g_engine_err, sizeof g_engine_err, reason);
+        } else {
+            model_rpc_relay_fail(j, reason);
         }
-        request_child_stop();
-        cstr_copy(g_engine_err, sizeof g_engine_err, reason);
         return;
     }
     if (j->stopping && j->worker > 0) {
@@ -578,10 +648,10 @@ static void model_rpc_tick(void) {
         if (!j->canceled) {
             int delivered = model_rpc_deliver(j, j->final, j->final_len, &j->final_sent);
             if (!delivered) return;
-            if (delivered < 0) { model_rpc_cancel(); j = g_model_rpc; }
+            if (delivered < 0) { model_rpc_cancel_slot(slot); j = s->active; }
         }
-        model_rpc_free_relay(j); g_model_rpc = g_model_rpc_next; g_model_rpc_next = NULL;
-        j = g_model_rpc;
+        model_rpc_free_relay(j); s->active = s->next; s->next = NULL;
+        j = s->active;
         if (j && !j->have_final && !model_rpc_spawn_worker(j)) model_rpc_relay_fail(j, "Could not start the model transport worker");
         return;
     }
@@ -616,7 +686,7 @@ static void model_rpc_tick(void) {
     while (budget) {
         if (j->bytes_sent < j->bytes_len) {
             int delivered = model_rpc_deliver(j, j->bytes, j->bytes_len, &j->bytes_sent);
-            if (delivered < 0) model_rpc_cancel();
+            if (delivered < 0) model_rpc_cancel_slot(slot);
             if (delivered <= 0) return;
             j->bytes_sent = j->bytes_len = 0;
         }
@@ -663,23 +733,47 @@ static void model_rpc_tick(void) {
     }
 }
 
+static void model_rpc_tick(void) {
+    for (int slot = 0; slot < MODEL_RPC_SLOTS; slot++) model_rpc_tick_slot(slot);
+}
+
 static int model_rpc_pollfds(struct pollfd *fds) {
-    model_rpc_relay *j = g_model_rpc;
-    if (!j || j->canceled || j->held) return 0;
     int count = 0;
-    if (!j->stopping && j->input >= 0 && (j->metadata_sent < j->metadata_len || j->body_sent < j->body_len || j->upload_sent < j->upload_len))
-        fds[count++] = (struct pollfd){.fd = j->input, .events = POLLOUT};
-    if (!j->stopping && j->bytes_sent == j->bytes_len)
-        fds[count++] = (struct pollfd){.fd = j->output, .events = POLLIN};
-    if (j->bytes_sent < j->bytes_len || (j->worker <= 0 && j->have_final))
-        fds[count++] = (struct pollfd){.fd = j->runtime_fd, .events = POLLOUT};
+    for (int slot = 0; slot < MODEL_RPC_SLOTS; slot++) {
+        model_rpc_relay *j = g_model_rpc_slots[slot].active;
+        if (!j || j->canceled || j->held) continue;
+        if (!j->stopping && j->input >= 0 && (j->metadata_sent < j->metadata_len || j->body_sent < j->body_len || j->upload_sent < j->upload_len))
+            fds[count++] = (struct pollfd){.fd = j->input, .events = POLLOUT};
+        if (!j->stopping && j->bytes_sent == j->bytes_len)
+            fds[count++] = (struct pollfd){.fd = j->output, .events = POLLIN};
+        if (j->bytes_sent < j->bytes_len || (j->worker <= 0 && j->have_final))
+            fds[count++] = (struct pollfd){.fd = j->runtime_fd, .events = POLLOUT};
+    }
     return count;
 }
 
+static int model_rpc_any_active(void) {
+    for (int slot = 0; slot < MODEL_RPC_SLOTS; slot++)
+        if (g_model_rpc_slots[slot].active) return 1;
+    return 0;
+}
+
+static int model_rpc_held(void) {
+    return g_model_rpc_slots[0].active && g_model_rpc_slots[0].active->held;
+}
+
+static int model_rpc_fast_tick_needed(void) {
+    for (int slot = 0; slot < MODEL_RPC_SLOTS; slot++) {
+        model_rpc_relay *j = g_model_rpc_slots[slot].active;
+        if (j && (j->stopping || j->held || (j->worker <= 0 && j->have_final))) return 1;
+    }
+    return 0;
+}
+
 static void model_rpc_shutdown(void) {
-    model_rpc_cancel();
+    for (int slot = 0; slot < MODEL_RPC_SLOTS; slot++) model_rpc_cancel_slot(slot);
     /* Shutdown only; interactive Stop uses nonblocking tick/reap. */
-    while (g_model_rpc) { model_rpc_tick(); if (g_model_rpc) usleep(1000); }
+    while (model_rpc_any_active()) { model_rpc_tick(); if (model_rpc_any_active()) usleep(1000); }
 }
 
 static void interrupt_piped_runtime(void) {
@@ -688,13 +782,14 @@ static void interrupt_piped_runtime(void) {
     /* A Stop frame must not block the HTTP owner behind a full model pipe.
      * It shares this bounded delivery path and follows cancellation/reaping.
      * The newline terminates any old partially delivered data frame. */
-    model_rpc_relay *j = model_rpc_new_relay(0, NULL);
+    model_rpc_slot *s = &g_model_rpc_slots[0];
+    model_rpc_relay *j = model_rpc_new_relay_for(0, 0, NULL, g_child, g_in_fd, NULL);
     if (!j) return;
     static const char control[] = "\n\x1e{\"type\":\"control\",\"name\":\"interrupt\"}\n";
     memcpy(j->final, control, sizeof control - 1);
     j->final_len = sizeof control - 1; j->have_final = j->stopping = 1;
     j->delivery_deadline = model_rpc_now_ms() + 30000;
-    if (g_model_rpc) g_model_rpc_next = j; else g_model_rpc = j;
+    if (s->active) s->next = j; else s->active = j;
 #else
     if (g_child > 0) kill(g_child, SIGINT);
 #endif

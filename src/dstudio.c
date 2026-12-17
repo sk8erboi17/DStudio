@@ -730,7 +730,39 @@ static void send_redirect(int fd, const char *location, int head_only) {
     send_response_hdrs(fd, "302 Found", "text/plain; charset=utf-8", "", 0, head_only, extra);
 }
 
+/* Host-internal JSON response capture. The orchestrator reuses the existing
+ * HTTP validation/persistence handlers synchronously without a socket; only
+ * the single HTTP owner thread sets this around a call. */
+static char  *g_json_capture_buf = NULL;
+static size_t g_json_capture_len = 0, g_json_capture_cap = 0;
+static int    g_json_capture_on = 0, g_json_capture_status = 0;
+static void json_capture_begin(void) {
+    g_json_capture_on = 1;
+    g_json_capture_len = 0;
+    g_json_capture_status = 0;
+    if (g_json_capture_buf) g_json_capture_buf[0] = '\0';
+}
+static const char *json_capture_end(int *status) {
+    g_json_capture_on = 0;
+    if (status) *status = g_json_capture_status;
+    return g_json_capture_buf ? g_json_capture_buf : "";
+}
 static void send_json(int fd, const char *status, const char *body) {
+    if (g_json_capture_on) {
+        size_t n = strlen(body ? body : "");
+        if (n + 1 > g_json_capture_cap) {
+            size_t cap = g_json_capture_cap ? g_json_capture_cap * 2 : 8192;
+            while (cap < n + 1) cap *= 2;
+            char *grown = realloc(g_json_capture_buf, cap);
+            if (!grown) { g_json_capture_status = 500; return; }
+            g_json_capture_buf = grown; g_json_capture_cap = cap;
+        }
+        if (n) memcpy(g_json_capture_buf, body, n);
+        g_json_capture_buf[n] = '\0';
+        g_json_capture_len = n;
+        sscanf(status ? status : "", "%d", &g_json_capture_status);
+        return;
+    }
     send_response(fd, status, "application/json; charset=utf-8", body, strlen(body), 0);
 }
 
@@ -1716,6 +1748,7 @@ enum { CHILD_EVENT_PREFIX = 1, CHILD_EVENT_DISPLAY, CHILD_EVENT_MODEL, CHILD_EVE
 static char g_child_event_header[128];
 static size_t g_child_event_header_len;
 static unsigned long long g_child_event_epoch;
+static unsigned long long g_child_event_slot_epoch;
 static char g_child_stdout_pending[8192];
 static size_t g_child_stdout_len, g_child_stdout_used;
 #define CHILD_PIPE_PASS_BYTES (64u * 1024u)
@@ -4465,7 +4498,7 @@ static size_t drain_child_stdout_data(const char *data, size_t n) {
             if (!rs) break;
             g_child_event_active = CHILD_EVENT_PREFIX;
             g_child_event_header_len = 0; g_child_event_line.len = 0;
-            g_child_event_epoch = g_model_rpc_epoch;
+            g_child_event_slot_epoch = g_model_rpc_slots[0].epoch;
         }
         if (g_child_event_active == CHILD_EVENT_PREFIX) {
             if (g_child_event_header_len == sizeof g_child_event_header) {
@@ -4481,9 +4514,15 @@ static size_t drain_child_stdout_data(const char *data, size_t n) {
                 g_child_event_active = CHILD_EVENT_DISCARD;
                 /* Also reject a header begun before Stop/WAITING: the request
                  * identity is captured at RS, not when its last byte arrives. */
-                if (!g_interrupt_pending && !g_child_stop_requested && g_child_event_epoch == g_model_rpc_epoch) {
+                if (!g_interrupt_pending && !g_child_stop_requested &&
+                    g_child_event_slot_epoch == g_model_rpc_slots[0].epoch) {
                     if (!model_rpc_start(id, NULL, 1)) model_rpc_send_start_error(id, "Could not admit the internal model request for the selected engine");
-                    else { g_child_event_active = CHILD_EVENT_MODEL; g_child_event_epoch = g_model_rpc_epoch; }
+                    else {
+                        g_child_event_active = CHILD_EVENT_MODEL;
+                        g_child_event_epoch = model_rpc_slot_input_epoch(0);
+                    }
+                } else {
+                    g_child_event_active = CHILD_EVENT_DISCARD;
                 }
             }
             if (data[used - 1] == '\n') drain_child_event_finish();
@@ -6223,10 +6262,20 @@ static char *build_piped_skill_sys(int runtime_mode, int structured_tools) {
             ".gitconfig.\n"
             "Report the actual connected GitHub user and remote; do not claim nothing is "
             "configured without running these checks.\n";
+        static const char *normal_agent_cloud_subagents =
+            "\n\n## SUBAGENT DELEGATION\n"
+            "When the user asks for parallel or independent research, reviews, or checks, you may delegate up to 4 bounded "
+            "tasks to child subagents by calling the `question` tool once with `id` set to `subagent`, `title` set to "
+            "`Delegate subagents`, and `questions` set to a JSON array of objects such as "
+            "[{\"role\":\"reviewer\",\"task\":\"concrete independent task\"}]. The call stops this turn; DStudio runs "
+            "the subagents and returns their reports in the next user message. Do not delegate when a direct answer is "
+            "faster, and treat returned reports as unverified until you verify their claims.\n";
         const char *normal_agent_rules[] = {
             normal_agent_discovery,
             normal_agent_web_research,
-            normal_agent_git_checks
+            normal_agent_git_checks,
+            (runtime_mode == ENGINE_AGENT && g_remote_base_url[0] && !strncmp(g_remote_base_url, "https://", 8))
+                ? normal_agent_cloud_subagents : ""
         };
         for (size_t i = 0; i < sizeof normal_agent_rules / sizeof normal_agent_rules[0]; i++) {
             size_t cur = skill_sys ? strlen(skill_sys) : 0, dl = strlen(normal_agent_rules[i]);
@@ -6402,6 +6451,7 @@ static int spawn_agent_prepared(const engine_cfg *cfg, const char *workdir,
         }
     }
     argv[n++] = "-c"; argv[n++] = ctxs;
+    if (remote_model) { argv[n++] = "-n"; argv[n++] = "2147483647"; } /* uncapped remote sentinel */
     if (!model_is_glm() && !model_is_laguna()) {
         argv[n++] = "--power"; argv[n++] = pows;
     }
@@ -6536,6 +6586,7 @@ static int spawn_agent_prepared(const engine_cfg *cfg, const char *workdir,
             }
         }
         argv[n++] = "-c"; argv[n++] = ctxs;
+        if (remote_model) { argv[n++] = "-n"; argv[n++] = "2147483647"; } /* uncapped remote sentinel */
         if (!model_is_glm() && !model_is_laguna()) {
             argv[n++] = "--power"; argv[n++] = pows;
         }
@@ -8380,6 +8431,11 @@ oom:
 /* RSA reuses the same optional tool pool as GSA but keeps separate run
  * artifacts and prompts under src/harness/rsa/. */
 #include "harness/rsa/dstudio_rsa.cfrag"
+
+/* Host-owned general orchestrator: bounded remote worker pool for GSA, RSA
+ * and delegated subagent jobs. It reuses the existing GSA/RSA authorities and
+ * the one model transport worker protocol; never a second inference path. */
+#include "harness/orchestrator/dstudio_orchestrator.cfrag"
 
 static void parse_cfg(const char *body, engine_cfg *cfg, int *bad) {
     long v;
@@ -11768,6 +11824,9 @@ static int route_post_api(int fd, const char *path, const char *body) {
     if (!strcmp(path, "/api/gsa/phase"))   { api_gsa_phase(fd, body); return 200; }
     if (!strcmp(path, "/api/rsa/start"))   { if (workflow_needs_dstudio_agent(fd)) return 409; api_rsa_start(fd, body); return 200; }
     if (!strcmp(path, "/api/rsa/phase"))   { api_rsa_phase(fd, body); return 200; }
+    if (!strcmp(path, "/api/orchestrator/config")) { api_orch_config(fd, body); return 200; }
+    if (!strcmp(path, "/api/orchestrator/submit")) { api_orch_submit(fd, body); return 200; }
+    if (!strcmp(path, "/api/orchestrator/cancel")) { api_orch_cancel(fd, body); return 200; }
     if (!strcmp(path, "/api/stop"))        { api_stop(fd); return 200; }
     if (!strcmp(path, "/api/agent/send"))  { api_agent_send(fd, body); return 200; }
     if (!strcmp(path, "/api/agent/interrupt")) { api_agent_interrupt(fd, body); return 200; }
@@ -11862,6 +11921,8 @@ static int route_get_or_static(int fd, const char *method, const char *path, int
     if (is_get && !strncmp(path, "/api/user-skills/get", 20)) { api_user_skill_get(fd, path); return 200; }
     if (is_get && !strcmp(path, "/api/user-skills")) { api_user_skills(fd); return 200; }
     if (is_get && !strncmp(path, "/api/agent/poll", 15)) { api_agent_poll(fd, path); return 200; }
+    if (is_get && path_eq_clean(path, "/api/orchestrator/status")) { api_orch_status(fd, path); return 200; }
+    if (is_get && !strncmp(path, "/api/orchestrator/job", 21)) { api_orch_job(fd, path); return 200; }
     if (is_get && path_eq_clean(path, "/api/lan/cowork")) { api_lan_cowork(fd, "GET", NULL); return 200; }
     if (is_get && path_eq_clean(path, "/api/lan/cowork/status")) { api_lan_cowork_status(fd); return 200; }
     if (is_get && !strncmp(path, "/api/design/events", 18)) { api_design_events(fd, path); return 200; }
@@ -12510,10 +12571,11 @@ int main(int argc, char **argv)
         gguf_responders_reap();
 #endif
         gsa_tools_install_reap();
+        orch_tick();
         harness_install_tick();
         dtg_scheduler_tick(dstudio_now_ms());
         /* server + 2 child streams + 3 model RPC + 4 resident (owner, 2 logs, probe) + 1 slot snapshot */
-        struct pollfd pfd[13];
+        struct pollfd pfd[48];
         int nf = 0;
         pfd[nf].fd = g_srv_fd; pfd[nf].events = POLLIN; nf++;  /* rebindable: the LAN toggle swaps this */
         int oi = -1, ei = -1;
@@ -12521,20 +12583,22 @@ int main(int argc, char **argv)
         if (g_err_fd >= 0) { ei = nf; pfd[nf].fd = g_err_fd; pfd[nf].events = POLLIN; nf++; }
 
         nf += model_rpc_pollfds(pfd + nf);
+        nf += orch_pollfds(pfd + nf);
         nf += resident_pollfds(pfd + nf);
         nf += kvs_pollfds(pfd + nf);
         /* Reaping a canceled helper must not delay the next admitted request.
          * Windows anonymous pipes have no writable poll event in this host;
          * their nonblocking writes are retried with a bounded active cadence. */
-        int poll_ms = g_store_write || g_lan_mirror_uploads || g_http_headers || (g_model_rpc && g_model_rpc->stopping) || kvs_fast_tick() ? 10 : 200;
+        int poll_ms = g_store_write || g_lan_mirror_uploads || g_http_headers || model_rpc_fast_tick_needed() || kvs_fast_tick() ? 10 : 200;
 #ifdef _WIN32
-        if (g_model_rpc) poll_ms = 10;
+        if (model_rpc_any_active()) poll_ms = 10;
 #endif
         int prc = poll(pfd, (nfds_t)nf, poll_ms);
         if (prc < 0) { if (errno == EINTR) continue; perror("poll"); continue; }
         resident_tick(); /* revoke a dead model's lease before publishing RPC bytes */
         kvs_tick();      /* a restore decision precedes the completion it held */
         model_rpc_tick();
+        orch_io_tick();
 
         if ((oi >= 0 && (pfd[oi].revents & (POLLIN | POLLHUP))) ||
             (ei >= 0 && (pfd[ei].revents & (POLLIN | POLLHUP))))
@@ -12559,6 +12623,7 @@ int main(int argc, char **argv)
     chat_store_shutdown();
     lan_mirror_shutdown();
     kvs_shutdown();
+    orch_shutdown();
     model_rpc_shutdown();
     launch_preparation_shutdown();
     image_runtime_shutdown();
