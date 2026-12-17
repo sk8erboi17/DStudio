@@ -25,7 +25,7 @@ const event = (value) => '\x1e' + JSON.stringify(value) + '\n';
 const runs = new Map();
 const files = new Map();
 const starts = [], phases = [], sends = [], interrupts = [], fileReads = [];
-let mode = 'agent', raw = '', working = false, currentTurn = null, sequence = 0;
+let mode = 'agent', raw = '', working = false, currentTurn = null, lastTurn = null, sequence = 0;
 let saveBarrier = null, startBarrier = null, rejectNextPhase = false;
 
 function barrier() {
@@ -131,10 +131,14 @@ const server = await uiMockServer(async (req, res, url) => {
   }
   if (url.pathname === '/api/agent/send') {
     const body = await requestBody(req), match = /FLOW_UI:(gsa|rsa):([^:\s]+):([a-z]+)/.exec(body.prompt || '');
-    assert.ok(match, 'Workflow sends a native prepared prompt');
+    // A format-recovery turn reuses the one runtime with a non-FLOW_UI prompt for
+    // the same run and phase; accept it and keep the current turn's identity.
+    const recovery = !match && /output recovery/i.test(`${body.displayPrompt || ''} ${body.prompt || ''}`);
+    assert.ok(match || recovery, 'Workflow sends a native prepared prompt');
     assert.equal(working, false, 'The UI must never overlap admitted runtime turns');
     sends.push(body);
-    currentTurn = { run: runs.get(match[2]), phase: match[3] };
+    currentTurn = match ? { run: runs.get(match[2]), phase: match[3] } : lastTurn;
+    lastTurn = currentTurn;
     const from = Buffer.byteLength(raw);
     raw += `\x01USER\x02${body.displayPrompt || ''}\x01ENDUSER\x02\n`;
     working = true;
@@ -793,6 +797,64 @@ try {
     // Stop cleanly so the final error/external assertions see a settled page.
     await page.locator('#wf-stop').click();
     await until(() => !!document.querySelector('#wf-status[data-state="stopped"]'));
+  });
+
+  await step('a report that leads with a line of preamble is saved from its verdict, not discarded', async () => {
+    await editSetup();
+    await page.locator('#wf-mission').fill('Accept a valid report even behind a leading sentence.');
+    await page.locator('#wf-target').fill(targetUrl);
+    const base = sends.length;
+    await page.locator('#wf-start').click();
+    await admitted(base + 1);
+    const runId = /FLOW_UI:gsa:([^:]+):selection/.exec(sends[base].prompt)[1];
+    finishTurn(); await admitted(base + 2); assert.match(sends[base + 1].prompt, /:preflight/);
+    finishTurn(); await admitted(base + 3); assert.match(sends[base + 2].prompt, /:validation/);
+    finishTurn(); await admitted(base + 4); assert.match(sends[base + 3].prompt, /:report/);
+    // The report turn returns a valid report, but prefixes a line of preamble
+    // (and leaves its tool activity in the transcript, as a real turn would).
+    raw += event({ type: 'tool_call', name: 'read', input: { path: 'captures/headers.txt' } });
+    raw += event({ type: 'tool_result', name: 'read', output: 'recorded-session-boundary: present' });
+    raw += 'Here is the final report.\n\n## Verdict: inconclusive\n\nOnly recorded public evidence was available.\n';
+    working = false; currentTurn = null;
+    await saved(4); // the report persists instead of being thrown away over a leading line
+    const reportFile = `${runs.get(runId).dir}/report.md`;
+    assert.ok(files.has(reportFile), 'A report behind a preamble must still be saved');
+    assert.ok(files.get(reportFile).startsWith('## Verdict: inconclusive'), 'The saved report begins at its verdict; the preamble is dropped');
+    assert.equal(phases.at(-1).phase, 'report');
+    assert.equal(await page.locator('#wf-status[data-state="incomplete"]').count(), 0, 'A recoverable preamble must not fail the run');
+    await capture('gsa-report-preamble-saved');
+  });
+
+  await step('a report turn that returns a response but no verdict is named as a possible decline, not a generic no-output', async () => {
+    await editSetup();
+    await page.locator('#wf-mission').fill('Signal a refused report honestly instead of a silent no-output.');
+    await page.locator('#wf-target').fill(targetUrl);
+    const base = sends.length;
+    await page.locator('#wf-start').click();
+    await admitted(base + 1);
+    const runId = /FLOW_UI:gsa:([^:]+):selection/.exec(sends[base].prompt)[1];
+    finishTurn(); await admitted(base + 2);
+    finishTurn(); await admitted(base + 3);
+    finishTurn(); await admitted(base + 4); assert.match(sends[base + 3].prompt, /:report/);
+    // The report turn produces prose, but no "## Verdict:" report: a decline.
+    raw += 'The recorded evidence does not establish a final verdict for this request.\n';
+    working = false; currentTurn = null;
+    // Quiet watchdog (GSA_ADVANCE_QUIET_MS = 12s) with no valid report: one bounded recovery turn.
+    await page.clock.runFor(18000);
+    await admitted(base + 5);
+    assert.match(`${sends[base + 4].displayPrompt || ''} ${sends[base + 4].prompt || ''}`, /output recovery/i, 'The watchdog takes exactly one format-recovery turn');
+    // The recovery turn also returns a response without a verdict.
+    raw += 'Still no final verdict can be drawn from the recorded evidence alone.\n';
+    working = false; currentTurn = null;
+    await page.clock.runFor(18000);
+    await until(() => !!document.querySelector('#wf-status[data-state="incomplete"]'));
+    const err = (await page.locator('#wf-error').textContent().catch(() => '')) || '';
+    assert.match(err, /Verdict|declin/i, `A produced-but-invalid report must be named as a possible decline, not hidden: ${err}`);
+    assert.doesNotMatch(err, /did not return the required output after one recovery turn/i, 'A response that was produced must not use the generic no-output message');
+    assert.equal(await page.locator('#wf-steps [data-state="saved"]').count(), 3, 'The three real phases are retained, not discarded');
+    assert.equal(files.has(`${runs.get(runId).dir}/report.md`), false, 'A decline must not fabricate a saved report');
+    assert.equal(sends.length, base + 5, 'Exactly one recovery turn, no further dispatch after the abort');
+    await capture('gsa-report-declined-signalled');
   });
 
   assert.deepEqual(evidence.errors, [], 'No browser errors');

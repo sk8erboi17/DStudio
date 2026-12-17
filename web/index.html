@@ -27343,6 +27343,20 @@ Choose however many stages, branches, and topics the subject actually warrants; 
       function gsaAbortStuck(phase) {
         if (!gsaRunState?.active || gsaRunState.saving || gsaRunState.phase !== phase) return;
         const name = gsaRunState.kind === 'rsa' ? 'RSA' : 'GSA';
+        // A report turn that produced a response but no valid "## Verdict:" report
+        // (for example, the model declined the request) is reported as exactly
+        // that, with the response retained, rather than as a generic no-output.
+        // This never fabricates a report: nothing is saved and the run stays
+        // incomplete, so a model's refusal remains visible, not swallowed.
+        if (phase === 'report') {
+          const attempt = (AgentView.lastWorkflowAgentText && AgentView.lastWorkflowAgentText()) || '';
+          if (attempt) {
+            gsaRunState.declinedReport = attempt;
+            toast(`${name} Report: the model returned a response but no valid report (no "## Verdict:" line); it may have declined. The response is kept and the run is left incomplete.`, 'error');
+            workflowFailed(gsaRunState, `${name} Report returned a response without a valid "## Verdict:" line — the model may have declined. The response was kept and the run is incomplete.`);
+            return;
+          }
+        }
         toast(`${name} ${gsaPhaseDisplayName(phase)} did not return the required ${phase === 'report' ? 'Markdown report' : 'structured phase event'} after one bounded recovery turn. Pipeline stopped; the run state remains incomplete.`, 'error');
         workflowFailed(gsaRunState, `${name} ${gsaPhaseDisplayName(phase)} did not return the required output after one recovery turn.`);
       }
@@ -37126,18 +37140,45 @@ Choose however many stages, branches, and topics the subject actually warrants; 
             }
           }
           if (expectedPhase === 'report') {
-            const report = segs
+            const joined = segs
               .filter((s) => s.kind === 'text' && s.text)
               .map((s) => String(s.text).trim())
               .filter(Boolean)
               .join('\n\n')
               .trim();
-            if (/^##\s+Verdict:\s*(confirmed_issue|no_issue|inconclusive)\b/i.test(report)) {
-              return { phase: 'report', output: report, type: 'markdown' };
+            // The report proper begins at its "## Verdict:" heading. A model may
+            // emit a line of preamble (or leave reasoning rendered as text) before
+            // it; take the report from the heading onward rather than discarding a
+            // whole run over a leading sentence. A turn with no verdict heading at
+            // all (for example the model declined) still yields nothing here, so
+            // the watchdog path reports that outcome honestly instead of silently.
+            const verdict = joined.match(/^##\s+Verdict:\s*(confirmed_issue|no_issue|inconclusive)\b/im);
+            if (verdict) {
+              return { phase: 'report', output: joined.slice(verdict.index).trim(), type: 'markdown' };
             }
           }
         }
         return null;
+      }
+
+      // The last workflow turn's assistant text, with no report-format gate. Used
+      // only to report a report turn that produced a response but no valid
+      // "## Verdict:" report (for example, the model declined) as exactly that,
+      // instead of a bare "no output". It is never saved as a report.
+      function lastWorkflowAgentText() {
+        const raw = (liveConvId && Store.getChat(liveConvId)?.transcript) || '';
+        const parts = splitUserTurns(String(raw).slice(Composer.workflowTranscriptFrom()))
+          .filter((p) => p.role === 'agent' && String(p.text || '').trim());
+        for (let p = parts.length - 1; p >= 0; p--) {
+          const text = segmentAgent(parts[p].text)
+            .filter((s) => s.kind === 'text' && s.text)
+            .map((s) => String(s.text).trim())
+            .filter(Boolean)
+            .join('\n\n')
+            .trim();
+          if (text) return text;
+        }
+        return '';
       }
 
       function onClick(e) {
@@ -37179,7 +37220,7 @@ Choose however many stages, branches, and topics the subject actually warrants; 
         ideSnapshot: () => ({ active: activeView, mode: viewMode, convId, liveConvId, working, text,
           generation: epoch, lanMirror: !!(convId && Store.getChat(convId)?.lanMirror) }),
         onIdeUpdate: (fn) => { ideListeners.add(fn); return () => ideListeners.delete(fn); },
-        splitTurns: splitUserTurns, segmentAgentText: segmentAgent,
+        splitTurns: splitUserTurns, segmentAgentText: segmentAgent, lastWorkflowAgentText,
         modelLabel: agentSessionModelLabel, workingLabel: agentWorkingLabel, lanPresentation };
     })();
 
